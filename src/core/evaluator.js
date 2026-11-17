@@ -2431,6 +2431,7 @@ class PartialEvaluator {
     keepWhiteSpace = false,
     prevRefs = null,
     intersector = null,
+    includeChars = false,
   }) {
     if (stream.isAsync) {
       const bytes = await stream.asyncGetBytes();
@@ -2724,7 +2725,7 @@ class PartialEvaluator {
         transform: textChunk.transform,
         fontName: textChunk.fontName,
         hasEOL: textChunk.hasEOL,
-        chars: textChunk.chars,
+        ...(includeChars && { chars: textChunk.chars }),
       };
     }
 
@@ -3283,6 +3284,7 @@ class PartialEvaluator {
         let charCode = glyph.unicode.charCodeAt(0);
 
         if (
+          includeChars &&
           glyph.unicode !== ' ' &&
           fontSize !== 0 &&
           // Skip null and other control characters to avoid breaking strings, DOM, end even browsers…
@@ -3705,6 +3707,7 @@ class PartialEvaluator {
                     disableNormalization,
                     keepWhiteSpace,
                     prevRefs: seenRefs,
+                    includeChars,
                   })
                   .then(function () {
                     if (!sinkWrapper.enqueueInvoked) {

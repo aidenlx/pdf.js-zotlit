@@ -686,6 +686,7 @@ class Page {
     disableNormalization,
     sink,
     intersector = null,
+    includeChars = false,
   }) {
     const contentStreamPromise = this.getContentStream();
     const resourcesPromise = this.loadResources(RESOURCES_KEYS_TEXT_CONTENT);
@@ -713,6 +714,7 @@ class Page {
       viewBox: this.view,
       lang,
       intersector,
+      includeChars,
     });
   }
 

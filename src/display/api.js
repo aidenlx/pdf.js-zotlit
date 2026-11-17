@@ -1173,6 +1173,8 @@ class PDFDocumentProxy {
  *   content items in the items array of TextContent. The default is `false`.
  * @property {boolean} [disableNormalization] - When true the text is *not*
  *   normalized in the worker-thread. The default is `false`.
+ * @property {boolean} [includeChars] - When true each {@link TextItem} carries
+ *   `chars`, one record per glyph. The default is `false`.
  */
 
 /**
@@ -1197,6 +1199,27 @@ class PDFDocumentProxy {
  * @property {string} fontName - Font name used by PDF.js for converted font.
  * @property {boolean} hasEOL - Indicating if the text content is followed by a
  *   line-break.
+ * @property {Array<TextChar>} [chars] - One record per glyph, except spaces
+ *   and control characters. Only present when `includeChars` is true.
+ */
+
+/**
+ * Glyph record of a text content part.
+ * @typedef {object} TextChar
+ * @property {string} c - Character, NFKD-normalized.
+ * @property {string} u - Unicode value of the glyph.
+ * @property {Array<number>} rect - Bounding box `[x1, y1, x2, y2]` in PDF
+ *   user space.
+ * @property {number} fontSize - Font size in PDF user space.
+ * @property {string} fontName - Name of the font in the PDF file.
+ * @property {boolean} [bold] - Whether the font name marks a bold font. Only
+ *   set for fonts that are not embedded.
+ * @property {boolean} [italic] - Whether the font name marks an italic font.
+ *   Only set for fonts that are not embedded.
+ * @property {number} glyphWidth - Glyph advance in glyph space units.
+ * @property {number} baseline - Baseline position in PDF user space.
+ * @property {number} rotation - Text direction in degrees: 0, 90, 180 or 270.
+ * @property {boolean} diagonal - Whether `rotation` is not a multiple of 90.
  */
 
 /**
@@ -1752,6 +1775,7 @@ class PDFPageProxy {
   streamTextContent({
     includeMarkedContent = false,
     disableNormalization = false,
+    includeChars = false,
   } = {}) {
     const TEXT_CONTENT_CHUNK_SIZE = 100;
 
@@ -1762,6 +1786,7 @@ class PDFPageProxy {
         pageIndex: this._pageIndex,
         includeMarkedContent: includeMarkedContent === true,
         disableNormalization: disableNormalization === true,
+        includeChars: includeChars === true,
       },
       {
         highWaterMark: TEXT_CONTENT_CHUNK_SIZE,
