@@ -737,6 +737,41 @@ describe("api", function () {
       await Promise.all([loadingTask1.destroy(), loadingTask2.destroy()]);
     });
 
+    it("prefixes `docId`s and font names with `docBaseId`", async function () {
+      async function loadFontNames(docBaseId) {
+        const loadingTask = getDocument(
+          buildGetDocumentParams(basicApiFileName, { docBaseId })
+        );
+        const pdfDocument = await loadingTask.promise;
+        const pdfPage = await pdfDocument.getPage(1);
+        const { items, styles } = await pdfPage.getTextContent();
+        const fontNames = new Set([
+          ...Object.keys(styles),
+          ...items.map(item => item.fontName),
+        ]);
+        const { docId } = loadingTask;
+        await loadingTask.destroy();
+        return { docId, fontNames: [...fontNames] };
+      }
+
+      const docA = await loadFontNames("zotlitA");
+      const docB = await loadFontNames("zotlitB");
+      const docDefault = await loadFontNames(undefined);
+
+      expect(docA.docId).toMatch(/^zotlitA\d+$/);
+      expect(docB.docId).toMatch(/^zotlitB\d+$/);
+      expect(docDefault.docId).toMatch(/^d\d+$/);
+
+      for (const { docId, fontNames } of [docA, docB, docDefault]) {
+        expect(fontNames.length).toBeGreaterThan(0);
+        for (const fontName of fontNames) {
+          expect(fontName.startsWith(`g_${docId}_`))
+            .withContext(fontName)
+            .toBeTrue();
+        }
+      }
+    });
+
     it("creates pdf doc from PDF file with bad XRef entry", async function () {
       // A corrupt PDF file, where the XRef table have (some) bogus entries.
       const loadingTask = getDocument(
