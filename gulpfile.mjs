@@ -70,6 +70,7 @@ const JSDOC_BUILD_DIR = BUILD_DIR + "jsdoc/";
 const GH_PAGES_DIR = BUILD_DIR + "gh-pages/";
 const DIST_DIR = BUILD_DIR + "dist/";
 const TYPES_DIR = BUILD_DIR + "types/";
+const ZOTLIT_DIR = BUILD_DIR + "zotlit/";
 const TMP_DIR = BUILD_DIR + "tmp/";
 const PREFSTEST_DIR = BUILD_DIR + "prefstest/";
 const TYPESTEST_DIR = BUILD_DIR + "typestest/";
@@ -127,6 +128,7 @@ const DEFINES = Object.freeze({
   LIB: false,
   IMAGE_DECODERS: false,
   INTERNAL_VIEWER: false,
+  ZOTLIT: false,
 });
 
 function transform(charEncoding, transformFunction) {
@@ -2294,6 +2296,69 @@ gulp.task("types", function (done) {
     }
   );
 });
+
+function createZotlitBundle(entry, filename, defines, extraConfig = {}) {
+  const webpackConfig = createWebpackConfig(
+    defines,
+    { filename, library: { type: "module" } },
+    { disableSourceMaps: true }
+  );
+  return createWebpackStream(entry, { ...webpackConfig, ...extraConfig });
+}
+
+gulp.task(
+  "zotlit-dist",
+  gulp.series(
+    createBuildNumber,
+    function createZotlitDist() {
+      console.log("\n### Creating ZotLit build");
+      const defines = { ...DEFINES, GENERIC: true, ZOTLIT: true };
+      const viewerDefines = { ...defines, COMPONENTS: true };
+
+      fs.rmSync(ZOTLIT_DIR, { recursive: true, force: true });
+
+      return ordered([
+        createZotlitBundle("./src/pdf.js", "pdf.mjs", defines).pipe(
+          gulp.dest(ZOTLIT_DIR)
+        ),
+        createZotlitBundle("./src/pdf.worker.js", "pdf.worker.mjs", {
+          ...defines,
+          WORKER_THREAD: true,
+        }).pipe(gulp.dest(ZOTLIT_DIR)),
+        createZotlitBundle(
+          "./web/pdf_viewer.component.js",
+          "pdf_viewer.mjs",
+          viewerDefines,
+          {
+            externals: { "pdfjs-lib": "./pdf.mjs" },
+            externalsType: "module",
+          }
+        ).pipe(gulp.dest(ZOTLIT_DIR)),
+        gulp
+          .src(["web/images/*.svg", "web/images/*.gif"], { encoding: false })
+          .pipe(gulp.dest(ZOTLIT_DIR + "images")),
+        preprocessCSS("web/pdf_viewer.css", viewerDefines)
+          .pipe(
+            postcss([discardCommentsCSS(), autoprefixer(AUTOPREFIXER_CONFIG)])
+          )
+          .pipe(gulp.dest(ZOTLIT_DIR)),
+        createCMapBundle().pipe(gulp.dest(ZOTLIT_DIR + "cmaps")),
+        createStandardFontBundle().pipe(
+          gulp.dest(ZOTLIT_DIR + "standard_fonts")
+        ),
+        createWasmBundle({ includeQuickJS: false }).pipe(
+          gulp.dest(ZOTLIT_DIR + "wasm")
+        ),
+      ]);
+    },
+    "types",
+    function copyZotlitTypes() {
+      return gulp
+        .src(TYPES_DIR + "**/*", { base: TYPES_DIR, encoding: false })
+        .pipe(gulp.dest(ZOTLIT_DIR + "types/"));
+    }
+  )
+);
 
 function buildLibHelper(bundleDefines, inputStream, outputDir) {
   const licenseHeader = fs
