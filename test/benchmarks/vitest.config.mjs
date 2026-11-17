@@ -42,6 +42,7 @@ const PREPROCESSOR_CTX = {
     LIB: true,
     IMAGE_DECODERS: false,
     INTERNAL_VIEWER: false,
+    ZOTLIT: false,
     BUNDLE_VERSION: "0.0.0-benchmark",
     BUNDLE_BUILD: "benchmark",
     DEFAULT_FTL: "",

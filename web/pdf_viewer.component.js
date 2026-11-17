@@ -39,30 +39,32 @@ import { StructTreeLayerBuilder } from "./struct_tree_layer_builder.js";
 import { TextLayerBuilder } from "./text_layer_builder.js";
 import { XfaLayerBuilder } from "./xfa_layer_builder.js";
 
-globalThis.pdfjsViewer = {
-  AnnotationLayerBuilder,
-  DownloadManager,
-  EventBus,
-  FindState,
-  GenericL10n,
-  LinkTarget,
-  parseQueryString,
-  PDFFindController,
-  PDFHistory,
-  PDFLinkService,
-  PDFPageView,
-  PDFScriptingManager,
-  PDFSinglePageViewer,
-  PDFViewer,
-  ProgressBar,
-  RenderingStates,
-  ScrollMode,
-  SimpleLinkService,
-  SpreadMode,
-  StructTreeLayerBuilder,
-  TextLayerBuilder,
-  XfaLayerBuilder,
-};
+if (typeof PDFJSDev === "undefined" || !PDFJSDev.test("ZOTLIT")) {
+  globalThis.pdfjsViewer = {
+    AnnotationLayerBuilder,
+    DownloadManager,
+    EventBus,
+    FindState,
+    GenericL10n,
+    LinkTarget,
+    parseQueryString,
+    PDFFindController,
+    PDFHistory,
+    PDFLinkService,
+    PDFPageView,
+    PDFScriptingManager,
+    PDFSinglePageViewer,
+    PDFViewer,
+    ProgressBar,
+    RenderingStates,
+    ScrollMode,
+    SimpleLinkService,
+    SpreadMode,
+    StructTreeLayerBuilder,
+    TextLayerBuilder,
+    XfaLayerBuilder,
+  };
+}
 
 export {
   AnnotationLayerBuilder,
