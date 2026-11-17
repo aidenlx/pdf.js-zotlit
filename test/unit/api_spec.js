@@ -5626,6 +5626,91 @@ have written that much by now. So, here’s to squashing bugs.`);
       await loadingTask.destroy();
     });
 
+    it("gets text content without chars by default", async function () {
+      const loadingTask = getDocument(
+        buildGetDocumentParams("zotlit_chars_forms.pdf")
+      );
+      const pdfDoc = await loadingTask.promise;
+
+      for (let i = 1; i <= pdfDoc.numPages; i++) {
+        const pdfPage = await pdfDoc.getPage(i);
+        const { items } = await pdfPage.getTextContent();
+        expect(mergeText(items)).toEqual("Hello form world");
+        for (const item of items) {
+          expect(item.chars).toBeUndefined();
+        }
+      }
+
+      await loadingTask.destroy();
+    });
+
+    it("gets text content with chars for text in Form XObjects", async function () {
+      const loadingTask = getDocument(
+        buildGetDocumentParams("zotlit_chars_forms.pdf")
+      );
+      const pdfDoc = await loadingTask.promise;
+
+      const getChars = async pageNumber => {
+        const pdfPage = await pdfDoc.getPage(pageNumber);
+        const { items } = await pdfPage.getTextContent({ includeChars: true });
+        const textItems = items.filter(item => item.str.trim());
+        expect(textItems.length).toBeGreaterThan(0);
+        for (const item of textItems) {
+          expect(item.chars.length).toBeGreaterThan(0);
+        }
+        return items.flatMap(item => item.chars ?? []);
+      };
+
+      const direct = await getChars(1);
+      expect(direct.map(char => char.c).join("")).toEqual("Helloformworld");
+      for (const char of direct) {
+        expect(char.fontSize).toEqual(12);
+        expect(char.fontName).toEqual("Helvetica");
+        expect(char.rotation).toEqual(0);
+        expect(char.baseline).toEqual(700);
+        expect(char.rect[0]).toBeLessThan(char.rect[2]);
+        expect(char.rect[1]).toBeLessThan(700);
+        expect(char.rect[3]).toBeGreaterThan(700);
+      }
+
+      const inForm = await getChars(2);
+      expect(inForm).toEqual(direct);
+
+      const inNestedForm = await getChars(3);
+      expect(inNestedForm).toEqual(direct);
+
+      await loadingTask.destroy();
+    });
+
+    it("gets text content with chars for a vertical font", async function () {
+      const loadingTask = getDocument(
+        buildGetDocumentParams("zotlit_chars_vertical.pdf", {
+          cMapUrl: CMAP_URL,
+          useWorkerFetch: false,
+        })
+      );
+      const pdfDoc = await loadingTask.promise;
+      const pdfPage = await pdfDoc.getPage(1);
+      const { items } = await pdfPage.getTextContent({ includeChars: true });
+      const textItems = items.filter(item => item.str.trim());
+
+      expect(textItems.length).toEqual(2);
+      for (const item of textItems) {
+        const { chars } = item;
+        expect(chars.map(char => char.c).join("")).toEqual("示例文字竖排");
+        for (let i = 0; i < chars.length; i++) {
+          expect(chars[i].rotation).toEqual(270);
+          expect(chars[i].rect[0]).toEqual(chars[0].rect[0]);
+          expect(chars[i].rect[2]).toEqual(chars[0].rect[2]);
+          if (i > 0) {
+            expect(chars[i].rect[3]).toBeCloseTo(chars[i - 1].rect[1]);
+          }
+        }
+      }
+
+      await loadingTask.destroy();
+    });
+
     it("gets empty structure tree", async function () {
       const tree = await page.getStructTree();
 
