@@ -122,9 +122,7 @@ const RENDERING_CANCELLED_TIMEOUT = 100; // ms
  *   parsing the PDF data.
  * @property {number} [verbosity] - Controls the logging level; the constants
  *   from {@link VerbosityLevel} should be used.
- * @property {string} [docBaseId] - The prefix of the document id, which also
- *   prefixes the names of the fonts that the document loads. The default value
- *   is `"d"`.
+ * @property {string} [docBaseId]
  * @property {string} [docBaseUrl] - The base URL of the document, used when
  *   attempting to recover valid absolute URLs for annotations, and outline
  *   items, that (incorrectly) only specify relative URLs.
@@ -563,6 +561,9 @@ class PDFDocumentLoadingTask {
    */
   onProgress = null;
 
+  /**
+   * @param {string} [docBaseId]
+   */
   constructor(docBaseId) {
     this.docId = `${docBaseId ?? "d"}${PDFDocumentLoadingTask.#docId++}`;
   }

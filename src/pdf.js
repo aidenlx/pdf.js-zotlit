@@ -94,7 +94,10 @@ import { TextLayerImages } from "./display/text_layer_images.js";
 import { TouchManager } from "./display/touch_manager.js";
 import { XfaLayer } from "./display/xfa_layer.js";
 
-if (typeof PDFJSDev !== "undefined" && PDFJSDev.test("TESTING || GENERIC")) {
+if (
+  typeof PDFJSDev !== "undefined" &&
+  PDFJSDev.test("TESTING || (GENERIC && !ZOTLIT)")
+) {
   globalThis._pdfjsTestingUtils = {
     HighlightOutliner,
   };

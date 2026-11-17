@@ -2334,6 +2334,9 @@ gulp.task(
             externalsType: "module",
           }
         ).pipe(gulp.dest(ZOTLIT_DIR)),
+        gulp
+          .src(["web/images/*.svg", "web/images/*.gif"], { encoding: false })
+          .pipe(gulp.dest(ZOTLIT_DIR + "images")),
         preprocessCSS("web/pdf_viewer.css", viewerDefines)
           .pipe(
             postcss([discardCommentsCSS(), autoprefixer(AUTOPREFIXER_CONFIG)])

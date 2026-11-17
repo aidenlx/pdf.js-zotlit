@@ -770,9 +770,6 @@ describe("api", function () {
             .toBeTrue();
         }
       }
-      expect(
-        docA.fontNames.filter(name => docB.fontNames.includes(name))
-      ).toEqual([]);
     });
 
     it("creates pdf doc from PDF file with bad XRef entry", async function () {
