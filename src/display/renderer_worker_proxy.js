@@ -688,6 +688,7 @@ class RendererWorker {
         transform: params.transform,
         viewport: params.viewport,
         background,
+        invert: params.invert,
         // Workers have no devicePixelRatio.
         pixelRatio: OutputScale.pixelRatio,
       },

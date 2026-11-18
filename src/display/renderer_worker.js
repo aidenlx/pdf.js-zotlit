@@ -387,6 +387,7 @@ class RendererMessageHandler {
         viewport,
         transparency,
         background,
+        invert = false,
         pixelRatio,
         recordOperations = false,
         recordImages = false,
@@ -458,6 +459,7 @@ class RendererMessageHandler {
           viewport,
           transparency,
           background,
+          invert,
         });
 
         renderTaskState.gfx = gfx;

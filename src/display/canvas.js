@@ -460,6 +460,14 @@ function getAnnotationCanvasName(canvas) {
   return canvas._pdfjsCanvasName ?? null;
 }
 
+function invertHexColor(color) {
+  const r = parseInt(color.slice(1, 3), 16);
+  const g = parseInt(color.slice(3, 5), 16);
+  const b = parseInt(color.slice(5, 7), 16);
+  const shift = 255 - Math.max(r, g, b) - Math.min(r, g, b);
+  return Util.makeHexColor(r + shift, g + shift, b + shift);
+}
+
 function resetCtxToDefault(ctx) {
   ctx.strokeStyle = ctx.fillStyle = "#000000";
   ctx.fillRule = "nonzero";
@@ -559,6 +567,10 @@ class CanvasGraphics {
 
   // Keep uncloneable Path2D caches off operator lists sent to the renderer.
   static #pathCaches = new WeakMap();
+
+  #invert = false;
+
+  #invertColors = false;
 
   // Knockout group support fields.
   #knockoutGroupLevel = 0;
@@ -688,6 +700,7 @@ class CanvasGraphics {
     viewport,
     transparency = false,
     background = null,
+    invert = false,
   }) {
     // For pdfs that use blend modes we have to clear the canvas else certain
     // blend modes can look wrong since we'd be blending with a white
@@ -716,6 +729,11 @@ class CanvasGraphics {
 
     this.ctx.save();
     resetCtxToDefault(this.ctx);
+    this.#invert = this.#invertColors = invert;
+    if (invert) {
+      this.ctx.fillStyle = this.ctx.strokeStyle = "#ffffff";
+      this.current.fillColor = this.current.strokeColor = "#ffffff";
+    }
     if (transform) {
       this.ctx.transform(...transform);
       this.outputScaleX = transform[0];
@@ -1262,7 +1280,8 @@ class CanvasGraphics {
             "globalCompositeOperation",
             opIdx
           );
-          this.ctx.globalCompositeOperation = value;
+          this.ctx.globalCompositeOperation =
+            this.#invert && value === "multiply" ? "soft-light" : value;
           break;
         case "SMask":
           this.dependencyTracker?.recordSimpleData("SMask", opIdx);
@@ -3255,6 +3274,9 @@ class CanvasGraphics {
 
   setStrokeRGBColor(opIdx, color) {
     this.dependencyTracker?.recordSimpleData("strokeColor", opIdx);
+    if (this.#invertColors) {
+      color = invertHexColor(color);
+    }
     this.current.strokeColor = color;
     this.ctx.strokeStyle = this.#transferColor(color);
     this.current.patternStroke = false;
@@ -3268,6 +3290,9 @@ class CanvasGraphics {
 
   setFillRGBColor(opIdx, color) {
     this.dependencyTracker?.recordSimpleData("fillColor", opIdx);
+    if (this.#invertColors) {
+      color = invertHexColor(color);
+    }
     this.current.fillColor = color;
     this.ctx.fillStyle = this.#transferColor(color);
     this.current.patternFill = false;
@@ -3878,6 +3903,7 @@ class CanvasGraphics {
     // So in order to have something clean, we restore the initial state.
     this.#restoreInitialState();
     resetCtxToDefault(this.ctx);
+    this.#invertColors = false;
 
     this.ctx.save();
     this.save(opIdx);
@@ -3958,6 +3984,7 @@ class CanvasGraphics {
   }
 
   endAnnotation(opIdx) {
+    this.#invertColors = this.#invert;
     if (this.annotationCanvas) {
       this.ctx.restore();
       this.#drawFilter();

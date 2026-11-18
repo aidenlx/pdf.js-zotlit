@@ -149,6 +149,8 @@ function isValidAnnotationEditorMode(mode) {
  * @property {object} [pageColors] - Overwrites background and foreground colors
  *   with user defined ones in order to improve readability in high contrast
  *   mode.
+ * @property {string} [pageBackground]
+ * @property {boolean} [pageInvert]
  * @property {boolean} [supportsPinchToZoom] - Enable zooming on pinch gesture.
  *   The default value is `true`.
  * @property {boolean} [enableAutoLinking] - Enable creation of hyperlinks from
@@ -379,6 +381,8 @@ class PDFViewer {
     }
     this.#enablePermissions = options.enablePermissions || false;
     this.pageColors = options.pageColors || null;
+    this.pageBackground = options.pageBackground || null;
+    this.pageInvert = options.pageInvert || false;
     this.#mlManager = options.mlManager || null;
     this.#supportsPinchToZoom = options.supportsPinchToZoom !== false;
     this.#enableAutoLinking = options.enableAutoLinking !== false;
@@ -1115,6 +1119,8 @@ class PDFViewer {
             enableSelectionRendering: this.enableSelectionRendering,
             imagesRightClickMinSize: this.imagesRightClickMinSize,
             pageColors,
+            pageBackground: this.pageBackground,
+            pageInvert: this.pageInvert,
             l10n: this.l10n,
             layerProperties: this._layerProperties,
             enableAutoLinking: this.#enableAutoLinking,

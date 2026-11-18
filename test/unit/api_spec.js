@@ -37,6 +37,7 @@ import {
   CMAP_URL,
   DefaultFileReaderFactory,
   getCrossOriginHostname,
+  STANDARD_FONT_DATA_URL,
   TEST_PDFS_PATH,
   TestPdfsServer,
 } from "./test_utils.js";
@@ -6931,6 +6932,122 @@ have written that much by now. So, here’s to squashing bugs.`);
 
     it("uses the device pixel ratio for image smoothing on the main-thread", async function () {
       await checkImageSmoothingPixelRatio(/* disableWorkerRendering = */ true);
+    });
+
+    async function checkInvert(disableWorkerRendering) {
+      const image = "C82828C82828C82828C82828>";
+      const contents =
+        "10 60 30 30 re f 0 0 0.5 rg 10 10 30 30 re f " +
+        "BT /F1 60 Tf 50 20 Td (H) Tj ET q 40 0 0 40 150 30 cm /Im0 Do Q";
+      const appearance = "0 0 0.5 rg 0 0 40 20 re f";
+      const data = assemblePdf([
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] " +
+          "/Resources << /Font << /F1 6 0 R >> /XObject << /Im0 4 0 R >> >> " +
+          "/Annots [7 0 R] /Contents 5 0 R >>\nendobj\n",
+        "4 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 2 " +
+          "/ColorSpace /DeviceRGB /BitsPerComponent 8 " +
+          `/Filter /ASCIIHexDecode /Length ${image.length} >>\n` +
+          `stream\n${image}\nendstream\nendobj\n`,
+        `5 0 obj\n<< /Length ${contents.length} >>\n` +
+          `stream\n${contents}\nendstream\nendobj\n`,
+        "6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\n" +
+          "endobj\n",
+        "7 0 obj\n<< /Type /Annot /Subtype /Square /Rect [150 75 190 95] " +
+          "/AP << /N 8 0 R >> >>\nendobj\n",
+        "8 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 40 20] " +
+          `/Length ${appearance.length} >>\n` +
+          `stream\n${appearance}\nendstream\nendobj\n`,
+      ]);
+      const loadingTask = getDocument({
+        data,
+        standardFontDataUrl: STANDARD_FONT_DATA_URL,
+        disableWorkerRendering,
+      });
+      const pdfDoc = await loadingTask.promise;
+      const pdfPage = await pdfDoc.getPage(1);
+      const viewport = pdfPage.getViewport({ scale: 1 });
+      const { width, height } = viewport;
+      const { canvasFactory } = pdfDoc;
+
+      const render = async params => {
+        const canvasAndCtx = canvasFactory.create(width, height);
+        const renderTask = pdfPage.render({
+          canvas: canvasAndCtx.canvas,
+          viewport,
+          ...params,
+        });
+        await renderTask.promise;
+        expect(renderTask.isWorkerRendering).toEqual(
+          !disableWorkerRendering && !isNodeJS
+        );
+        const { data: pixels } = canvasAndCtx.context.getImageData(
+          0,
+          0,
+          width,
+          height
+        );
+        canvasFactory.destroy(canvasAndCtx);
+        return (x, y) => {
+          const i = 4 * (y * width + x);
+          return Array.from(pixels.subarray(i, i + 4));
+        };
+      };
+      const plain = await render({});
+      const inverted = await render({ invert: true, background: "#1e1e1e" });
+
+      const DARK_BLUE = [0, 0, 128, 255],
+        LIGHT_BLUE = [127, 127, 255, 255],
+        IMAGE = [200, 40, 40, 255];
+      const isColor = (pixel, color) => pixel.every((v, i) => v === color[i]);
+
+      expect(plain(5, 5))
+        .withContext("background")
+        .toEqual([255, 255, 255, 255]);
+      expect(inverted(5, 5))
+        .withContext("background")
+        .toEqual([30, 30, 30, 255]);
+      expect(plain(25, 25)).withContext("default fill").toEqual([0, 0, 0, 255]);
+      expect(inverted(25, 25))
+        .withContext("default fill")
+        .toEqual([255, 255, 255, 255]);
+      expect(plain(25, 75)).withContext("fill").toEqual(DARK_BLUE);
+      expect(inverted(25, 75)).withContext("fill").toEqual(LIGHT_BLUE);
+      expect(plain(170, 50)).withContext("image").toEqual(IMAGE);
+      expect(inverted(170, 50)).withContext("image").toEqual(IMAGE);
+      expect(plain(170, 15)).withContext("annotation").toEqual(DARK_BLUE);
+      expect(inverted(170, 15)).withContext("annotation").toEqual(DARK_BLUE);
+
+      const textPixels = [];
+      let darkBlueInverted = 0;
+      for (let y = 30; y < 85; y++) {
+        for (let x = 45; x < 100; x++) {
+          if (isColor(plain(x, y), DARK_BLUE)) {
+            textPixels.push([x, y]);
+          }
+          if (isColor(inverted(x, y), DARK_BLUE)) {
+            darkBlueInverted++;
+          }
+        }
+      }
+      expect(textPixels.length).withContext("text").toBeGreaterThan(100);
+      expect(darkBlueInverted).withContext("text").toEqual(0);
+      expect(
+        textPixels.filter(([x, y]) => !isColor(inverted(x, y), LIGHT_BLUE))
+      )
+        .withContext("text")
+        .toEqual([]);
+
+      await loadingTask.destroy();
+    }
+
+    it("inverts the page colors, except images and annotations", async function () {
+      await checkInvert(false);
+    });
+
+    it("inverts the page colors, except images and annotations, on the main-thread", async function () {
+      await checkInvert(true);
     });
 
     it("creates the canvas context with the same options on both paths", async function () {

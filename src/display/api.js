@@ -1294,6 +1294,7 @@ class PDFDocumentProxy {
  *
  *   NOTE: This option may be partially, or completely, ignored when the
  *   `pageColors`-option is used.
+ * @property {boolean} [invert]
  * @property {object} [pageColors] - Overwrites background and foreground colors
  *   with user defined ones in order to improve readability in high contrast
  *   mode.
@@ -1547,6 +1548,7 @@ class PDFPageProxy {
     annotationMode = AnnotationMode.ENABLE,
     transform = null,
     background = null,
+    invert = false,
     optionalContentConfigPromise = null,
     annotationCanvasMap = null,
     pageColors = null,
@@ -1668,6 +1670,7 @@ class PDFPageProxy {
         viewport,
         transform,
         background,
+        invert,
         recordOperations: shouldRecordOperations,
         recordImages: shouldRecordImages,
         partialFrames,
@@ -3482,6 +3485,7 @@ class InternalRenderTask {
         viewport,
         transform,
         background,
+        invert,
         recordOperations,
         recordImages,
         recordForDebugger,
@@ -3522,6 +3526,7 @@ class InternalRenderTask {
         viewport,
         transparency,
         background,
+        invert,
       });
     }
     this.operatorListIdx = 0;

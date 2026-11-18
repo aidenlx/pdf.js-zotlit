@@ -104,6 +104,8 @@ import { XfaLayerBuilder } from "./xfa_layer_builder.js";
  * @property {object} [pageColors] - Overwrites background and foreground colors
  *   with user defined ones in order to improve readability in high contrast
  *   mode.
+ * @property {string} [pageBackground]
+ * @property {boolean} [pageInvert]
  * @property {L10n} [l10n] - Localization service.
  * @property {object} [layerProperties] - The object that is used to lookup
  *   the necessary layer-properties.
@@ -209,6 +211,8 @@ class PDFPageView extends BasePDFPageView {
       options.capCanvasAreaFactor ?? AppOptions.get("capCanvasAreaFactor");
     this.#enableAutoLinking = options.enableAutoLinking !== false;
     this.#commentManager = options.commentManager || null;
+    this.pageBackground = options.pageBackground || null;
+    this.pageInvert = options.pageInvert || false;
 
     this.l10n = options.l10n;
     if (typeof PDFJSDev === "undefined" || PDFJSDev.test("GENERIC")) {
@@ -1073,6 +1077,8 @@ class PDFPageView extends BasePDFPageView {
       optionalContentConfigPromise: this._optionalContentConfigPromise,
       annotationCanvasMap: this._annotationCanvasMap,
       pageColors: this.pageColors,
+      background: this.pageBackground,
+      invert: this.pageInvert,
       isEditing: this.#isEditing,
       recordOperations,
       recordImages,
