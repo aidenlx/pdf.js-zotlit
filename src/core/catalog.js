@@ -1406,18 +1406,30 @@ class Catalog {
       // Always check all `Kids` nodes, to avoid getting stuck in an empty
       // node further down in the tree (see issue5644.pdf, issue8088.pdf),
       // and to ensure that we actually find the correct `Page` dict.
+      let fetchedTogether = 0;
+      if (currentNode === this.toplevelPagesDict) {
+        fetchedTogether = kids.length;
+      } else if (count === kids.length) {
+        fetchedTogether = pageIndex - currentPageIndex + 1;
+      }
       for (let last = kids.length - 1; last >= 0; last--) {
         const lastKid = kids[last];
         nodesToVisit.push(lastKid);
 
         // Launch all requests in parallel so we don't wait for each one in turn
-        // when looking for a page near the end, if all the pages are top level.
+        // when looking for a page near the end, if all the pages are top level,
+        // and for the kids up to the page in a node whose /Count says that
+        // each of its kids is a page.
         if (
-          currentNode === this.toplevelPagesDict &&
+          last < fetchedTogether &&
           lastKid instanceof Ref &&
           !pageDictCache.has(lastKid)
         ) {
-          pageDictCache.put(lastKid, xref.fetchAsync(lastKid));
+          const promise = xref.fetchAsync(lastKid);
+          // A fetch that the walk does not await, as when the worker is
+          // terminated during it, must not reject unhandled.
+          promise.catch(() => {});
+          pageDictCache.put(lastKid, promise);
         }
       }
     }

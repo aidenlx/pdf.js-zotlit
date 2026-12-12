@@ -8326,7 +8326,7 @@ have written that much by now. So, here’s to squashing bugs.`);
         "Worker was terminated."
       );
 
-      expect(fetches).toEqual(4);
+      expect(fetches).toEqual(5);
     });
 
     it("should destroy document during a pending range request, with auto-fetching enabled", async function () {
