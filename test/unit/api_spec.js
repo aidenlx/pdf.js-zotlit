@@ -5747,6 +5747,124 @@ have written that much by now. So, here’s to squashing bugs.`);
       await loadingTask.destroy();
     });
 
+    describe("fill color and rendering mode of chars", function () {
+      function buildColorPdf(padding = 0) {
+        const streamObject = (num, dict, data) =>
+          `${num} 0 obj\n<< ${dict} /Length ${data.length} >>\n` +
+          `stream\n${data}\nendstream\nendobj\n`;
+        const content = [
+          "BT /F1 12 Tf 10 100 Td",
+          "(A) Tj",
+          "0.2 g (B) Tj",
+          "0 0 1 rg (C) Tj",
+          "0 1 1 0 k (D) Tj",
+          // A tint of 1 is red and a tint of 0 is white.
+          "/Spot cs (E) Tj",
+          "0 scn (F) Tj",
+          "q 0 1 0 rg (G) Tj Q (H) Tj",
+          "/Broken cs (I) Tj",
+          "0.5 scn (J) Tj",
+          "0 g (K) Tj",
+          "/Pattern cs (L) Tj",
+          "/P0 scn (M) Tj",
+          "/DeviceRGB cs (N) Tj",
+          "0 1 0 sc 3 Tr",
+          "/Fm0 Do",
+          "(P) Tj ET",
+        ].join("\n");
+
+        return assemblePdf([
+          "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+          "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+          "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] " +
+            "/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> " +
+            "/XObject << /Fm0 6 0 R >> " +
+            "/ColorSpace << /Spot 8 0 R /Broken 9 0 R >> >> >>\nendobj\n",
+          streamObject(4, "", content),
+          "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\n" +
+            "endobj\n",
+          streamObject(
+            6,
+            "/Type /XObject /Subtype /Form /BBox [0 0 200 200] " +
+              "/Resources << /Font << /F1 5 0 R >> >>",
+            "BT /F1 12 Tf 10 50 Td (O) Tj 1 0 0 rg 0 Tr ET"
+          ),
+          streamObject(7, "", " ".repeat(padding)),
+          "8 0 obj\n[/Separation /Red /DeviceRGB << /FunctionType 2 " +
+            "/Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >>]\nendobj\n",
+          "9 0 obj\n[/Indexed /DeviceRGB 1 42]\nendobj\n",
+          streamObject(10, "", " ".repeat(padding)),
+        ]);
+      }
+
+      const expectedColors = {
+        A: 0x000000,
+        B: 0x333333,
+        C: 0x0000ff,
+        E: 0xff0000,
+        F: 0xffffff,
+        G: 0x00ff00,
+        H: 0xffffff,
+        I: null,
+        J: null,
+        K: 0x000000,
+        L: null,
+        M: null,
+        N: 0x000000,
+        O: 0x00ff00,
+        P: 0x00ff00,
+      };
+
+      async function getChars(params) {
+        const loadingTask = getDocument(params);
+        const pdfDoc = await loadingTask.promise;
+        const pdfPage = await pdfDoc.getPage(1);
+        const { items } = await pdfPage.getTextContent({ includeChars: true });
+        await loadingTask.destroy();
+        return items.flatMap(item => item.chars ?? []);
+      }
+
+      it("follows the graphics state of the page", async function () {
+        const chars = await getChars({ data: buildColorPdf() });
+
+        const { D: cmyk, ...colors } = Object.fromEntries(
+          chars.map(({ c, fillColor }) => [c, fillColor])
+        );
+        expect(colors).toEqual(expectedColors);
+        expect(cmyk >> 16).toBeGreaterThan(200);
+        expect(cmyk & 0xff).toBeLessThan(80);
+
+        expect(
+          chars
+            .filter(({ renderingMode }) => renderingMode === 3)
+            .map(({ c }) => c)
+        ).toEqual(["O", "P"]);
+      });
+
+      it("loads a color space that is not in the first ranges", async function () {
+        const data = buildColorPdf(/* padding = */ 40000);
+        const initialData = new Uint8Array(data.subarray(0, 4096));
+        const transport = new PDFDataRangeTransport(data.length, initialData);
+        transport.requestDataRange = (begin, end) => {
+          waitSome(() => {
+            transport.onDataRange(
+              begin,
+              new Uint8Array(data.subarray(begin, end))
+            );
+          });
+        };
+
+        const chars = await getChars({
+          range: transport,
+          rangeChunkSize: 1024,
+          disableAutoFetch: true,
+          disableStream: true,
+        });
+        expect(chars.map(({ c }) => c).join("")).toEqual("ABCDEFGHIJKLMNOP");
+        expect(chars.find(({ c }) => c === "E").fillColor).toEqual(0xff0000);
+      });
+    });
+
     it("gets empty structure tree", async function () {
       const tree = await page.getStructTree();
 

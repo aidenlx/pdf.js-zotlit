@@ -688,8 +688,11 @@ class Page {
     intersector = null,
     includeChars = false,
   }) {
+    const resourceKeys = includeChars
+      ? [...RESOURCES_KEYS_TEXT_CONTENT, "ColorSpace"]
+      : RESOURCES_KEYS_TEXT_CONTENT;
     const contentStreamPromise = this.getContentStream();
-    const resourcesPromise = this.loadResources(RESOURCES_KEYS_TEXT_CONTENT);
+    const resourcesPromise = this.loadResources(resourceKeys);
     const langPromise = this.pdfManager.ensureCatalog("lang");
 
     const [contentStream, , lang] = await Promise.all([
@@ -699,7 +702,7 @@ class Page {
     ]);
     const resources = await this.#getMergedResources(
       contentStream.dict,
-      RESOURCES_KEYS_TEXT_CONTENT
+      resourceKeys
     );
 
     const partialEvaluator = this._createPartialEvaluator(handler);
