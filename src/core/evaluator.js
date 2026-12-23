@@ -3363,6 +3363,7 @@ class PartialEvaluator {
             italic: textState.font.italic,
             glyphWidth,
             baseline,
+            rise: textState.textRise * Math.hypot(m[2], m[3]),
             rotation,
             diagonal,
             fillColor: textState.fillColor,

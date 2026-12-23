@@ -5747,11 +5747,12 @@ have written that much by now. So, here’s to squashing bugs.`);
       await loadingTask.destroy();
     });
 
-    describe("fill color and rendering mode of chars", function () {
+    describe("fill color, rendering mode and rise of chars", function () {
+      const streamObject = (num, dict, data) =>
+        `${num} 0 obj\n<< ${dict} /Length ${data.length} >>\n` +
+        `stream\n${data}\nendstream\nendobj\n`;
+
       function buildColorPdf(padding = 0) {
-        const streamObject = (num, dict, data) =>
-          `${num} 0 obj\n<< ${dict} /Length ${data.length} >>\n` +
-          `stream\n${data}\nendstream\nendobj\n`;
         const content = [
           "BT /F1 12 Tf 10 100 Td",
           "(A) Tj",
@@ -5839,6 +5840,30 @@ have written that much by now. So, here’s to squashing bugs.`);
             .filter(({ renderingMode }) => renderingMode === 3)
             .map(({ c }) => c)
         ).toEqual(["O", "P"]);
+      });
+
+      it("gives the text rise in the space of the page", async function () {
+        const content =
+          "2 0 0 2 0 0 cm BT /F1 12 Tf 10 50 Td (A) Tj 4 Ts (B) Tj " +
+          "-3 Ts (C) Tj 0 Ts (D) Tj ET";
+        const chars = await getChars({
+          data: assemblePdf([
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] " +
+              "/Contents 4 0 R /Resources << /Font << /F1 << /Type /Font " +
+              "/Subtype /Type1 /BaseFont /Helvetica >> >> >> >>\nendobj\n",
+            streamObject(4, "", content),
+          ]),
+        });
+
+        expect(chars.map(({ c, rise }) => [c, rise])).toEqual([
+          ["A", 0],
+          ["B", 8],
+          ["C", -6],
+          ["D", 0],
+        ]);
+        expect(new Set(chars.map(({ baseline }) => baseline)).size).toEqual(1);
       });
 
       it("loads a color space that is not in the first ranges", async function () {

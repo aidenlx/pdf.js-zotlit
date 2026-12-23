@@ -1226,6 +1226,8 @@ class PDFDocumentProxy {
  *   Only set for fonts that are not embedded.
  * @property {number} glyphWidth - Glyph advance in glyph space units.
  * @property {number} baseline - Baseline position in PDF user space.
+ * @property {number} rise - Text rise in PDF user space, positive for a raised
+ *   glyph. `rect` and `baseline` do not contain it.
  * @property {number} rotation - Text direction in degrees: 0, 90, 180 or 270.
  * @property {boolean} diagonal - Whether `rotation` is not a multiple of 90.
  * @property {number | null} fillColor - Fill color as packed RGB (0xRRGGBB),
