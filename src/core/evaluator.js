@@ -32,7 +32,6 @@ import {
   Util,
   warn,
 } from "../shared/util.js";
-import { AlternateCS, ColorSpace } from "./colorspace.js";
 import { CheckedOperatorList, OperatorList } from "./operator_list.js";
 import { CMapFactory, IdentityCMap } from "./cmap.js";
 import { Cmd, Dict, EOF, isName, Name, Ref, RefSet } from "./primitives.js";
@@ -81,6 +80,7 @@ import { parseMarkedContentProps, textSinkWrapper } from "./evaluator_utils.js";
 import { BaseStream } from "./base_stream.js";
 import { bidi } from "./bidi.js";
 import { CharCodeMap } from "./char_code_map.js";
+import { ColorSpace } from "./colorspace.js";
 import { ColorSpaceUtils } from "./colorspace_utils.js";
 import { compilePatternInfo } from "./obj_bin_transform_core.js";
 import { getFontSubstitution } from "./font_substitutions.js";
@@ -2574,57 +2574,10 @@ class PartialEvaluator {
     let xobjs = null;
     const emptyXObjectCache = new LocalImageCache();
     const emptyGStateCache = new LocalGStateCache();
-    const localColorSpaceCache = new LocalColorSpaceCache();
 
     const preprocessor = new EvaluatorPreprocessor(stream, xref, stateManager);
 
     let textState, currentTextState;
-
-    // The fill color is only an extra of the chars, hence an error in a color
-    // or in a color space must never stop the text extraction.
-    function parseFillColorSpace(cs) {
-      try {
-        return ColorSpaceUtils.parse({
-          cs,
-          xref,
-          resources,
-          pdfFunctionFactory: self._pdfFunctionFactory,
-          globalColorSpaceCache: self.globalColorSpaceCache,
-          localColorSpaceCache,
-        });
-      } catch (ex) {
-        warn(`getTextContent - ignoring ColorSpace: "${ex}".`);
-        return null;
-      }
-    }
-
-    function setFillColor(cs, comps) {
-      textState.fillColorSpace = cs;
-      textState.fillColor = null;
-      if (
-        !cs ||
-        cs.name === "Pattern" ||
-        !isNumberArray(comps, null) ||
-        comps.length < cs.numComps
-      ) {
-        return;
-      }
-      try {
-        const [r, g, b] = cs.getRgb(comps, 0);
-        textState.fillColor = (r << 16) | (g << 8) | b;
-      } catch (ex) {
-        warn(`getTextContent - ignoring fill color: "${ex}".`);
-      }
-    }
-
-    function setFillColorSpace(cs) {
-      if (cs instanceof AlternateCS) {
-        setFillColor(cs, new Array(cs.numComps).fill(1));
-        return;
-      }
-      textState.fillColorSpace = cs;
-      textState.fillColor = !cs || cs.name === "Pattern" ? null : 0x000000;
-    }
 
     function pushWhitespace({
       width = 0,
@@ -3366,7 +3319,6 @@ class PartialEvaluator {
             rise: textState.textRise * Math.hypot(m[2], m[3]),
             rotation,
             diagonal,
-            fillColor: textState.fillColor,
             renderingMode: textState.renderingMode,
           });
         }
@@ -3877,32 +3829,6 @@ class PartialEvaluator {
             break;
           case OPS.setTextRenderingMode:
             textState.renderingMode = args[0];
-            break;
-          case OPS.setFillColorSpace:
-            if (includeChars) {
-              setFillColorSpace(parseFillColorSpace(args[0]));
-            }
-            break;
-          case OPS.setFillColor:
-          case OPS.setFillColorN:
-            if (includeChars) {
-              setFillColor(textState.fillColorSpace, args);
-            }
-            break;
-          case OPS.setFillGray:
-            if (includeChars) {
-              setFillColor(ColorSpaceUtils.gray, args);
-            }
-            break;
-          case OPS.setFillRGBColor:
-            if (includeChars) {
-              setFillColor(ColorSpaceUtils.rgb, args);
-            }
-            break;
-          case OPS.setFillCMYKColor:
-            if (includeChars) {
-              setFillColor(ColorSpaceUtils.cmyk, args);
-            }
             break;
         } // switch
         if (textContent.items.length >= sink.desiredSize) {
@@ -5454,11 +5380,6 @@ class TextState {
   textRise = 0;
 
   renderingMode = TextRenderingMode.FILL;
-
-  fillColorSpace = ColorSpaceUtils.gray;
-
-  // Packed RGB, or `null` when the fill has no single known color.
-  fillColor = 0x000000;
 
   setTextMatrix(a, b, c, d, e, f) {
     const m = this.textMatrix;

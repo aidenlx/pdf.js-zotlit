@@ -1230,9 +1230,6 @@ class PDFDocumentProxy {
  *   glyph. `rect` and `baseline` do not contain it.
  * @property {number} rotation - Text direction in degrees: 0, 90, 180 or 270.
  * @property {boolean} diagonal - Whether `rotation` is not a multiple of 90.
- * @property {number | null} fillColor - Fill color as packed RGB (0xRRGGBB),
- *   or `null` when no single color is known, e.g. for a pattern or for an
- *   invalid color. It is set also when `renderingMode` paints no fill.
  * @property {number} renderingMode - Text rendering mode of the PDF file, from
  *   0 to 7. The modes 3 and 7 paint nothing.
  */
