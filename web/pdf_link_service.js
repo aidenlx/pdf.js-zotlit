@@ -195,6 +195,14 @@ class PDFLinkService {
       ignoreDestinationZoom: this._ignoreDestinationZoom,
     });
 
+    const drawn = this.pdfViewer.getPageView(pageNumber - 1)?.textLayer?.div;
+    if (drawn?.isConnected && !drawn.hidden) {
+      // No "textlayerrendered" event comes for this navigation. The next one,
+      // after a zoom or a resize, would take the focus from the user.
+      drawn.focus({ preventScroll: true });
+      return;
+    }
+
     const ac = new AbortController();
     this.eventBus.on(
       "textlayerrendered",

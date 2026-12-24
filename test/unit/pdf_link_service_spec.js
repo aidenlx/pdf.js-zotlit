@@ -13,9 +13,61 @@
  * limitations under the License.
  */
 
+import { EventBus } from "../../web/event_utils.js";
 import { PDFLinkService } from "../../web/pdf_link_service.js";
 
 describe("PDFLinkService", function () {
+  describe("goToDestination", function () {
+    // Plain objects instead of real DOM elements so tests run in Node.js.
+    function createPage({ isConnected }) {
+      const page = {
+        focusCount: 0,
+        textLayer: {
+          div: { isConnected, hidden: false, focus: () => page.focusCount++ },
+        },
+      };
+      return page;
+    }
+
+    function createLinkService(page) {
+      const eventBus = new EventBus();
+      const linkService = new PDFLinkService({ eventBus });
+      linkService.setDocument({ pagesMapper: { pagesNumber: 1 } });
+      linkService.setViewer({
+        getPageView: () => page,
+        scrollPageIntoView() {},
+      });
+      const render = () =>
+        eventBus.dispatch("textlayerrendered", { source: page, pageNumber: 1 });
+      return { linkService, render };
+    }
+
+    const dest = [0, { name: "Fit" }];
+
+    it("focuses a page that is drawn once, and not when it is drawn again", async function () {
+      const page = createPage({ isConnected: true });
+      const { linkService, render } = createLinkService(page);
+
+      await linkService.goToDestination(dest);
+      expect(page.focusCount).toEqual(1);
+
+      render();
+      expect(page.focusCount).toEqual(1);
+    });
+
+    it("focuses a page that is not drawn when its text layer is there", async function () {
+      const page = createPage({ isConnected: false });
+      const { linkService, render } = createLinkService(page);
+
+      await linkService.goToDestination(dest);
+      expect(page.focusCount).toEqual(0);
+
+      render();
+      render();
+      expect(page.focusCount).toEqual(1);
+    });
+  });
+
   describe("addLinkAttributes", function () {
     function createLinkService({ externalLinkEnabled = true } = {}) {
       const linkService = new PDFLinkService();
