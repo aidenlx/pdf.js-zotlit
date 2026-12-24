@@ -667,18 +667,29 @@ class FeatureTest {
     );
   }
 
-  static get platform() {
-    const { platform, userAgent } = navigator;
+  /**
+   * The ZotLit build takes the platform from its host and reads no `navigator`:
+   * on iOS the user agent names a wrong system.
+   */
+  static setPlatform(platform) {
+    shadow(this, "platform", platform);
+  }
 
-    return shadow(this, "platform", {
-      isAndroid: userAgent.includes("Android"),
-      isLinux: platform.includes("Linux"),
-      isMac: platform.includes("Mac"),
-      isWindows: platform.includes("Win"),
-      isFirefox:
-        (typeof PDFJSDev !== "undefined" && PDFJSDev.test("MOZCENTRAL")) ||
-        userAgent.includes("Firefox"),
-    });
+  static get platform() {
+    if (typeof PDFJSDev === "undefined" || !PDFJSDev.test("ZOTLIT")) {
+      const { platform, userAgent } = navigator;
+
+      return shadow(this, "platform", {
+        isAndroid: userAgent.includes("Android"),
+        isLinux: platform.includes("Linux"),
+        isMac: platform.includes("Mac"),
+        isWindows: platform.includes("Win"),
+        isFirefox:
+          (typeof PDFJSDev !== "undefined" && PDFJSDev.test("MOZCENTRAL")) ||
+          userAgent.includes("Firefox"),
+      });
+    }
+    return unreachable("Call `FeatureTest.setPlatform` before you use PDF.js.");
   }
 
   static get isCanvasFilterSupported() {

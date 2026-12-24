@@ -219,7 +219,10 @@ class PDFScriptingManager {
         objects,
         calculationOrder,
         appInfo: {
-          platform: navigator.platform,
+          platform:
+            typeof PDFJSDev === "undefined" || !PDFJSDev.test("ZOTLIT")
+              ? navigator.platform
+              : "",
           language: navigator.language,
         },
         docInfo: {

@@ -22,7 +22,7 @@
 // eslint-disable-next-line max-len
 /** @typedef {import("./text_accessibility.js").TextAccessibilityManager} TextAccessibilityManager */
 
-import { normalizeUnicode, stopEvent, TextLayer } from "pdfjs-lib";
+import { FeatureTest, normalizeUnicode, stopEvent, TextLayer } from "pdfjs-lib";
 import { removeNullCharacters } from "./ui_utils.js";
 
 /**
@@ -310,7 +310,10 @@ class TextLayerBuilder {
         if (typeof PDFJSDev !== "undefined" && PDFJSDev.test("MOZCENTRAL")) {
           return;
         }
-        if (isFirefoxOrModernChromium === undefined) {
+        if (typeof PDFJSDev !== "undefined" && PDFJSDev.test("ZOTLIT")) {
+          // Each Chromium that ZotLit supports is version 148 or later.
+          isFirefoxOrModernChromium = FeatureTest.platform.isChromium;
+        } else if (isFirefoxOrModernChromium === undefined) {
           if (typeof PDFJSDev === "undefined" || !PDFJSDev.test("CHROME")) {
             isFirefoxOrModernChromium =
               getComputedStyle(

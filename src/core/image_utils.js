@@ -260,7 +260,8 @@ class GlobalImageCache {
     }
     if (
       (typeof PDFJSDev === "undefined" || !PDFJSDev.test("MOZCENTRAL")) &&
-      !FeatureTest.platform.isFirefox
+      ((typeof PDFJSDev !== "undefined" && PDFJSDev.test("ZOTLIT")) ||
+        !FeatureTest.platform.isFirefox)
     ) {
       return;
     }

@@ -15,6 +15,8 @@
 
 if (typeof PDFJSDev === "undefined" || PDFJSDev.test("GENERIC")) {
   var compatParams = new Map(); // eslint-disable-line no-var
+}
+if (typeof PDFJSDev === "undefined" || PDFJSDev.test("GENERIC && !ZOTLIT")) {
   const { maxTouchPoints, platform, userAgent } = navigator;
 
   const isAndroid = /Android/.test(userAgent);
