@@ -60,6 +60,7 @@ rmSync(packageDir, { recursive: true, force: true });
 mkdirSync(packageDir, { recursive: true });
 cpSync(buildDir, join(packageDir, "dist"), { recursive: true });
 cpSync(join(root, "LICENSE"), join(packageDir, "LICENSE"));
+cpSync(join(root, "zotlit/README.md"), join(packageDir, "README.md"));
 for (const [name, content] of Object.entries({
   "package.json": manifest,
   "provenance.json": provenance,

@@ -1,6 +1,6 @@
 # The ZotLit build
 
-ZotLit uses this fork as the package `@zotlit/pdfjs`. A push of a tag `v*-zotlit.*` starts [the workflow](../.github/workflows/zotlit-package.yml), which builds the package and puts it at `https://packages.zotlit.com/pdfjs/<commit SHA>.tgz`.
+ZotLit uses [pdf.js-zotlit](https://github.com/aidenlx/pdf.js-zotlit), its fork of PDF.js, as the package `@zotlit/pdfjs`. A push of a tag `v*-zotlit.*` starts the workflow `.github/workflows/zotlit-package.yml`, which builds the package and puts it at `https://packages.zotlit.com/pdfjs/<commit SHA>.tgz`.
 
 ## Change PDF.js
 
