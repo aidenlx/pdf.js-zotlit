@@ -51,7 +51,7 @@ jobs:
               method: "PUT", redirect: "error", body,
               headers: { Authorization: `Bearer ${token}` },
             });
-            if (result.status !== 201) throw Error(`${url} HTTP ${result.status}`);
+            if (![201, 412].includes(result.status)) throw Error(`${url} HTTP ${result.status}`);
             const stored = await fetch(url, { redirect: "error" });
             if (!stored.ok || !body.equals(Buffer.from(await stored.arrayBuffer())))
               throw Error(`Published bytes differ at ${url}`);
