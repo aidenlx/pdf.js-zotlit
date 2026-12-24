@@ -5761,7 +5761,7 @@ have written that much by now. So, here’s to squashing bugs.`);
         return items.flatMap(item => item.chars ?? []);
       }
 
-      const page = (content, xobject = "") =>
+      const pdfWith = (content, xobject = "") =>
         assemblePdf([
           "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
           "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
@@ -5781,7 +5781,7 @@ have written that much by now. So, here’s to squashing bugs.`);
 
       it("gives the rendering mode of the graphics state", async function () {
         const chars = await getChars({
-          data: page(
+          data: pdfWith(
             "BT /F1 12 Tf 10 100 Td (A) Tj q 1 Tr (B) Tj Q (C) Tj 3 Tr " +
               "/Fm0 Do (E) Tj ET",
             "BT /F1 12 Tf 10 50 Td (D) Tj 0 Tr ET"
@@ -5804,7 +5804,7 @@ have written that much by now. So, here’s to squashing bugs.`);
           "2 0 0 2 0 0 cm BT /F1 12 Tf 10 50 Td (A) Tj 4 Ts (B) Tj " +
           "-3 Ts (C) Tj 0 Ts (D) Tj ET";
         const chars = await getChars({
-          data: page(content),
+          data: pdfWith(content),
         });
 
         expect(chars.map(({ c, rise }) => [c, rise])).toEqual([

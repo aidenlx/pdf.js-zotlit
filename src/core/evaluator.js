@@ -3079,7 +3079,7 @@ class PartialEvaluator {
         // Keep a signed copy of the advance we will apply for rect construction
         let appliedAdvance;
 
-        let m = Util.transform(textState.ctm, textState.textMatrix);
+        const m = Util.transform(textState.ctm, textState.textMatrix);
 
         if (!font.vertical) {
           scaledDim *= textState.textHScale;
@@ -3132,11 +3132,11 @@ class PartialEvaluator {
           let closestAngle = standardAngles[0];
           let minDifference = Math.abs(degrees - closestAngle);
 
-          for (let i = 1; i < standardAngles.length; i++) {
-            const difference = Math.abs(degrees - standardAngles[i]);
+          for (let j = 1; j < standardAngles.length; j++) {
+            const difference = Math.abs(degrees - standardAngles[j]);
             if (difference < minDifference) {
               minDifference = difference;
-              closestAngle = standardAngles[i];
+              closestAngle = standardAngles[j];
             }
           }
 
@@ -3146,10 +3146,10 @@ class PartialEvaluator {
         function matrixToDegrees(matrix) {
           let radians = Math.atan2(matrix[1], matrix[0]);
           if (radians < 0) {
-            radians += (2 * Math.PI);
+            radians += 2 * Math.PI;
           }
           let degrees = Math.round(radians * (180 / Math.PI));
-          degrees = degrees % 360;
+          degrees %= 360;
           if (degrees < 0) {
             degrees += 360;
           }
@@ -3171,8 +3171,7 @@ class PartialEvaluator {
           if (descent < -0.5) {
             descent = -0.25;
           }
-        }
-        else {
+        } else {
           ascent = 0.75;
           descent = -0.25;
         }
@@ -3185,13 +3184,23 @@ class PartialEvaluator {
         let rect;
         if (!font.vertical) {
           // Horizontal: X-advance is appliedAdvance
-          rect = [0, textState.fontSize * descent, appliedAdvance, textState.fontSize * ascent];
+          rect = [
+            0,
+            textState.fontSize * descent,
+            appliedAdvance,
+            textState.fontSize * ascent,
+          ];
         } else {
           // Vertical: Y-advance is appliedAdvance (signed).
           // Use min/max so rect covers correct direction
-          let y0 = Math.min(0, appliedAdvance);
-          let y1 = Math.max(0, appliedAdvance);
-          rect = [textState.fontSize * descent, y0, textState.fontSize * ascent, y1];
+          const y0 = Math.min(0, appliedAdvance);
+          const y1 = Math.max(0, appliedAdvance);
+          rect = [
+            textState.fontSize * descent,
+            y0,
+            textState.fontSize * ascent,
+            y1,
+          ];
         }
 
         if (
@@ -3211,103 +3220,103 @@ class PartialEvaluator {
           }
         }
 
-        let rect2 = [Infinity, Infinity, -Infinity, -Infinity];
+        const rect2 = [Infinity, Infinity, -Infinity, -Infinity];
         Util.axialAlignedBoundingBox(rect, m, rect2);
         rect = rect2;
 
-        let baselineRect = [Infinity, Infinity, -Infinity, -Infinity];
+        const baselineRect = [Infinity, Infinity, -Infinity, -Infinity];
         Util.axialAlignedBoundingBox([0, 0, 0, 0], m, baselineRect);
         let baseline = 0;
         if (rotation === 0 || rotation === 180) {
           baseline = baselineRect[1];
-        }
-        else if (rotation === 90 || rotation === 270) {
+        } else if (rotation === 90 || rotation === 270) {
           baseline = baselineRect[0];
         }
 
-        let p1 = [0, 0];
-        let p2 = [0, 1];
+        const p1 = [0, 0];
+        const p2 = [0, 1];
 
         Util.applyTransform(p1, getCurrentTextTransform());
         Util.applyTransform(p2, getCurrentTextTransform());
 
-        let [x1, y1] = p1;
-        let [x2, y2] = p2
+        const [x1, y1] = p1;
+        const [x2, y2] = p2;
 
-        let fontSize = Math.hypot(x1 - x2, y1 - y2);
+        const fontSize = Math.hypot(x1 - x2, y1 - y2);
 
-        let diagonal = rotation % 90 !== 0;
+        const diagonal = rotation % 90 !== 0;
         // This is a bit hacky but it fixes text selection for vertical text
         if (rotation === 0 && font.vertical) {
           rotation = 270;
         }
 
         function normalizeChar(char) {
-          // Normalize the character to NFKD form to decompose ligatures and combined characters
-          let normalizedChar = char.normalize('NFKD');
+          // Normalize the character to NFKD form to decompose ligatures and
+          // combined characters
+          const normalizedChar = char.normalize("NFKD");
 
-          // Handling known special cases where combining characters may still be decomposed
+          // Handling known special cases where combining characters may still
+          // be decomposed
           const specialCases = {
-            'e\u0301': 'é',  // e + ´ -> é
-            'a\u0301': 'á',  // a + ´ -> á
-            'i\u0301': 'í',  // i + ´ -> í
-            'o\u0301': 'ó',  // o + ´ -> ó
-            'u\u0301': 'ú',  // u + ´ -> ú
-            'e\u0300': 'è',  // e + ` -> è
-            'a\u0300': 'à',  // a + ` -> à
-            'i\u0300': 'ì',  // i + ` -> ì
-            'o\u0300': 'ò',  // o + ` -> ò
-            'u\u0300': 'ù',  // u + ` -> ù
-            'e\u0302': 'ê',  // e + ^ -> ê
-            'a\u0302': 'â',  // a + ^ -> â
-            'i\u0302': 'î',  // i + ^ -> î
-            'o\u0302': 'ô',  // o + ^ -> ô
-            'u\u0302': 'û',  // u + ^ -> û
-            'e\u0308': 'ë',  // e + ¨ -> ë
-            'a\u0308': 'ä',  // a + ¨ -> ä
-            'i\u0308': 'ï',  // i + ¨ -> ï
-            'o\u0308': 'ö',  // o + ¨ -> ö
-            'u\u0308': 'ü',  // u + ¨ -> ü
-            'c\u0327': 'ç',  // c + ¸ -> ç
-            'n\u0303': 'ñ',  // n + ˜ -> ñ
+            "e\u0301": "é", // e + ´ -> é
+            "a\u0301": "á", // a + ´ -> á
+            "i\u0301": "í", // i + ´ -> í
+            "o\u0301": "ó", // o + ´ -> ó
+            "u\u0301": "ú", // u + ´ -> ú
+            "e\u0300": "è", // e + ` -> è
+            "a\u0300": "à", // a + ` -> à
+            "i\u0300": "ì", // i + ` -> ì
+            "o\u0300": "ò", // o + ` -> ò
+            "u\u0300": "ù", // u + ` -> ù
+            "e\u0302": "ê", // e + ^ -> ê
+            "a\u0302": "â", // a + ^ -> â
+            "i\u0302": "î", // i + ^ -> î
+            "o\u0302": "ô", // o + ^ -> ô
+            "u\u0302": "û", // u + ^ -> û
+            "e\u0308": "ë", // e + ¨ -> ë
+            "a\u0308": "ä", // a + ¨ -> ä
+            "i\u0308": "ï", // i + ¨ -> ï
+            "o\u0308": "ö", // o + ¨ -> ö
+            "u\u0308": "ü", // u + ¨ -> ü
+            "c\u0327": "ç", // c + ¸ -> ç
+            "n\u0303": "ñ", // n + ˜ -> ñ
             // Add other special cases here
           };
 
           // Check if the normalized character sequence matches a special case
-          if (specialCases[normalizedChar]) {
-            return specialCases[normalizedChar];
-          }
-
-          return normalizedChar;
+          return specialCases[normalizedChar] || normalizedChar;
         }
 
-        let charCode = glyph.unicode.charCodeAt(0);
+        const charCode = glyph.unicode.charCodeAt(0);
 
         if (
           includeChars &&
-          glyph.unicode !== ' ' &&
+          glyph.unicode !== " " &&
           fontSize !== 0 &&
-          // Skip null and other control characters to avoid breaking strings, DOM, end even browsers…
+          // Skip null and other control characters to avoid breaking strings,
+          // DOM, end even browsers…
           // TODO: Consider skipping other non-printable characters as well
-          // TODO: Determine whether it's better to skip or replace these characters
-          //  since we may need to keep PDF.js text layer character offsets aligned with
-          //  Zotero reader text layer character offsets
+          // TODO: Determine whether it's better to skip or replace these
+          //  characters since we may need to keep PDF.js text layer character
+          //  offsets aligned with Zotero reader text layer character offsets
           !(
             // ASCII control characters
-            (charCode >= 0x00 && charCode <= 0x1F) ||
+            (charCode >= 0x00 && charCode <= 0x1f) ||
             // Extended control characters
-            (charCode >= 0x7F && charCode <= 0x9F)
+            (charCode >= 0x7f && charCode <= 0x9f)
           )
         ) {
           textChunk.chars.push({
             // Decomposed ligatures, normalized Arabic characters
             c: normalizeChar(glyphUnicode),
-            // Normalizes Arabic characters others characters where length remains 1, but preserves
-            // ligatures and more importantly avoids 'e\u00be' being converted into 'e \u0301'
-            // which is quite common in Spanish author names and because of the space prevents
-            // author name recognition
-            // NOTE: THIS CAN STILL HAVE DECOMPOSED LIGATURES IF THE FONT HAS ITS OWN CHARACTER MAPPING,
-            // THEREFORE CONSIDER DITCHING THIS PROPERTY
+            // Normalizes Arabic characters others characters where length
+            // remains 1, but preserves ligatures and more importantly avoids
+            // 'e\u00be' being converted into 'e \u0301' which is quite common
+            // in Spanish author names and because of the space prevents author
+            // name recognition
+            // NOTE: THIS CAN STILL HAVE DECOMPOSED LIGATURES IF THE FONT HAS
+            // ITS OWN CHARACTER MAPPING, THEREFORE CONSIDER DITCHING THIS
+            // PROPERTY
             u: glyphUnicode.length === 1 ? glyphUnicode : glyph.unicode,
             rect,
             fontSize,
