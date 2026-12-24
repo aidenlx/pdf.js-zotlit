@@ -1,0 +1,27 @@
+{
+  "name": "@zotlit/pdfjs",
+  "version": "0.0.0",
+  "description": "ZotLit's fork of PDF.js, built for the ZotLit plugins",
+  "repository": "github:aidenlx/pdf.js-zotlit",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    "./lib": {
+      "types": "./dist/types/src/pdf.d.ts",
+      "default": "./dist/pdf.mjs"
+    },
+    "./viewer": {
+      "types": "./dist/types/web/pdf_viewer.component.d.ts",
+      "default": "./dist/pdf_viewer.mjs"
+    },
+    "./viewer.css": "./dist/pdf_viewer.css",
+    "./worker": "./dist/pdf.worker.mjs",
+    "./wasm/jbig2.wasm": "./dist/wasm/jbig2.wasm",
+    "./wasm/openjpeg.wasm": "./dist/wasm/openjpeg.wasm",
+    "./cmaps/*": "./dist/cmaps/*",
+    "./standard_fonts/*": "./dist/standard_fonts/*",
+    "./types/*": "./dist/types/*",
+    "./provenance.json": "./provenance.json",
+    "./package.json": "./package.json"
+  }
+}

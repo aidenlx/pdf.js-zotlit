@@ -1,0 +1,58 @@
+name: ZotLit package
+on:
+  push:
+    branches: ["zotlit/**"]
+    tags: ["v*-zotlit.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+      - run: npm ci --ignore-scripts
+      - run: npx gulp zotlit-dist
+      - run: node zotlit/pack.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: build/pdfjs.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: pack
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: package
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const origin = "https://packages.zotlit.com";
+            const url = `${origin}/pdfjs/${context.sha}.tgz`;
+            const body = require("node:fs").readFileSync("pdfjs.tgz");
+            const token = await core.getIDToken(origin);
+            const result = await fetch(url, {
+              method: "PUT", redirect: "error", body,
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (result.status !== 201) throw Error(`${url} HTTP ${result.status}`);
+            const stored = await fetch(url, { redirect: "error" });
+            if (!stored.ok || !body.equals(Buffer.from(await stored.arrayBuffer())))
+              throw Error(`Published bytes differ at ${url}`);
+            core.info(url);
