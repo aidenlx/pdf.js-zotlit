@@ -687,6 +687,7 @@ class Page {
     sink,
     intersector = null,
     includeChars = false,
+    itemSplit = null,
   }) {
     const contentStreamPromise = this.getContentStream();
     const resourcesPromise = this.loadResources(RESOURCES_KEYS_TEXT_CONTENT);
@@ -715,6 +716,7 @@ class Page {
       lang,
       intersector,
       includeChars,
+      itemSplit,
     });
   }
 

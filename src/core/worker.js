@@ -993,6 +993,7 @@ class WorkerMessageHandler {
           includeMarkedContent,
           disableNormalization,
           includeChars,
+          itemSplit,
         },
         sink
       ) {
@@ -1008,6 +1009,7 @@ class WorkerMessageHandler {
               includeMarkedContent,
               disableNormalization,
               includeChars,
+              itemSplit,
             })
             .then(
               () => {

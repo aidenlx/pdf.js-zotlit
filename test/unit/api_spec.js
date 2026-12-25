@@ -5817,6 +5817,138 @@ have written that much by now. So, here’s to squashing bugs.`);
       });
     });
 
+    describe("item split of PDF.js 5.3", function () {
+      const pdfWith = content =>
+        assemblePdf([
+          "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+          "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+          "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] " +
+            "/Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 5 0 R " +
+            "/F3 6 0 R /F4 7 0 R >> >> >>\nendobj\n",
+          `4 0 obj\n<< /Length ${content.length} >>\n` +
+            `stream\n${content}\nendstream\nendobj\n`,
+          "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\n" +
+            "endobj\n",
+          "6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>\n" +
+            "endobj\n",
+          "7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica " +
+            "/Encoding << /Differences [32 /a] >> >>\nendobj\n",
+        ]);
+
+      async function getStrs(content, params) {
+        const loadingTask = getDocument({ data: pdfWith(content) });
+        const pdfDoc = await loadingTask.promise;
+        const pdfPage = await pdfDoc.getPage(1);
+        const { items } = await pdfPage.getTextContent(params);
+        await loadingTask.destroy();
+        return items.flatMap(item => (item.str === undefined ? [] : item.str));
+      }
+
+      async function getSplits(content) {
+        return {
+          default: await getStrs(content),
+          pdfjs53: await getStrs(content, { itemSplit: "pdfjs-5.3" }),
+        };
+      }
+
+      it("splits the text at a change of the font resource", async function () {
+        const splits = await getSplits(
+          "BT /F1 12 Tf 20 100 Td (Hel) Tj /F2 12 Tf (lo) Tj ET"
+        );
+
+        expect(splits).toEqual({
+          default: ["Hello"],
+          pdfjs53: ["Hel", "lo"],
+        });
+      });
+
+      it("adds a space item after a font change and a scale change", async function () {
+        const splits = await getSplits(
+          "BT /F1 1 Tf 12 0 0 12 20 100 Tm (Sandve) Tj " +
+            "8 0 0 8 61.2 104 Tm /F3 1 Tf (1,2) Tj ET"
+        );
+
+        expect(splits).toEqual({
+          default: ["Sandve", "1,2"],
+          pdfjs53: ["Sandve", " ", "1,2"],
+        });
+      });
+
+      it("adds the word spacing only after a white space glyph", async function () {
+        const splits = await getSplits(
+          "BT /F4 12 Tf 30 Tw 20 100 Td (x x) Tj ET"
+        );
+
+        expect(splits).toEqual({
+          default: ["xa", " ", "x"],
+          pdfjs53: ["xax"],
+        });
+      });
+
+      it("ends the line after a superscript of a high text rise", async function () {
+        const splits = await getSplits(
+          "BT /F1 12 Tf 20 100 Td (E = mc) Tj 12 Ts /F1 8 Tf (2) Tj 0 Ts " +
+            "/F1 12 Tf ( is the mass-energy equivalence.) Tj ET"
+        );
+
+        expect(splits).toEqual({
+          default: ["E = mc", "2", " ", "is the mass-energy equivalence."],
+          pdfjs53: ["E = mc", "2", "", "is the mass-energy equivalence."],
+        });
+      });
+
+      it("applies the char spacing of a vertical font as PDF.js 5.3", async function () {
+        const loadingTask = getDocument(
+          buildGetDocumentParams("issue20930.pdf")
+        );
+        const pdfDoc = await loadingTask.promise;
+        const pdfPage = await pdfDoc.getPage(1);
+        const strs = async params =>
+          (await pdfPage.getTextContent(params)).items.map(item => item.str);
+
+        expect(await strs()).toEqual([
+          "A",
+          " ",
+          "B",
+          " ",
+          "C",
+          " ",
+          "D",
+          " ",
+          "E",
+        ]);
+        expect(await strs({ itemSplit: "pdfjs-5.3" })).toEqual([
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+        ]);
+
+        await loadingTask.destroy();
+      });
+
+      it("keeps the text of an open marked content in one item", async function () {
+        const content =
+          "BT /F1 12 Tf 20 100 Td /Span << /MCID 0 >> BDC (Hello) Tj ET " +
+          "BT /F1 12 Tf 47 100 Td (World) Tj ET EMC";
+        const params = { includeMarkedContent: true };
+
+        expect(await getStrs(content, params)).toEqual(["Hello", "World"]);
+        expect(
+          await getStrs(content, { ...params, itemSplit: "pdfjs-5.3" })
+        ).toEqual(["HelloWorld"]);
+      });
+
+      it("ignores an unknown value", async function () {
+        const content = "BT /F1 12 Tf 20 100 Td (Hel) Tj /F2 12 Tf (lo) Tj ET";
+
+        expect(await getStrs(content, { itemSplit: "pdfjs-4" })).toEqual(
+          await getStrs(content)
+        );
+      });
+    });
+
     it("gets empty structure tree", async function () {
       const tree = await page.getStructTree();
 
