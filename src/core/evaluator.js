@@ -2432,6 +2432,7 @@ class PartialEvaluator {
     prevRefs = null,
     intersector = null,
     includeChars = false,
+    itemSplit = null,
   }) {
     if (stream.isAsync) {
       const bytes = await stream.asyncGetBytes();
@@ -2578,6 +2579,7 @@ class PartialEvaluator {
     const preprocessor = new EvaluatorPreprocessor(stream, xref, stateManager);
 
     let textState, currentTextState;
+    const splitAsPdfjs53 = itemSplit === "pdfjs-5.3";
 
     function pushWhitespace({
       width = 0,
@@ -2844,7 +2846,8 @@ class PartialEvaluator {
         // When the total height of the current chunk is negative
         // then we're writing from bottom to top.
         const textOrientation = Math.sign(
-          textContentItem.height || textContentItem.totalHeight
+          textContentItem.height ||
+            (splitAsPdfjs53 ? 0 : textContentItem.totalHeight)
         );
         if (advanceY < textOrientation * textContentItem.negativeSpaceMax) {
           if (
@@ -2910,7 +2913,8 @@ class PartialEvaluator {
       // When the total width of the current chunk is negative
       // then we're writing from right to left.
       const textOrientation = Math.sign(
-        textContentItem.width || textContentItem.totalWidth
+        textContentItem.width ||
+          (splitAsPdfjs53 ? 0 : textContentItem.totalWidth)
       );
       if (advanceX < textOrientation * textContentItem.negativeSpaceMax) {
         if (
@@ -2936,7 +2940,7 @@ class PartialEvaluator {
       // height triggers a spurious EOL when the rise returns to 0.
       const textRiseDelta = textState.textRise - textContentItem.prevTextRise;
       const advanceYCorrected =
-        textRiseDelta === 0
+        textRiseDelta === 0 || splitAsPdfjs53
           ? advanceY
           : advanceY -
             (currentTransform[3] / textState.fontSize) * textRiseDelta;
@@ -2982,6 +2986,7 @@ class PartialEvaluator {
 
     function buildTextContentItem({ chars, extraSpacing }) {
       if (
+        !splitAsPdfjs53 &&
         currentTextState !== textState &&
         (currentTextState.fontSize !== textState.fontSize ||
           (currentTextState.fontName !== textState.fontName &&
@@ -2993,9 +2998,10 @@ class PartialEvaluator {
       }
 
       const font = textState.font;
-      const baseCharSpacing = font.vertical
-        ? -textState.charSpacing
-        : textState.charSpacing;
+      const baseCharSpacing =
+        font.vertical && !splitAsPdfjs53
+          ? -textState.charSpacing
+          : textState.charSpacing;
       if (!chars) {
         // Just move according to the space we have.
         const charSpacing = baseCharSpacing + extraSpacing;
@@ -3032,7 +3038,11 @@ class PartialEvaluator {
         const glyphWidth = font.vertical ? glyph.vmetric[0] : glyph.width;
         let scaledDim = glyphWidth * scale;
 
-        if (glyph.isSpace) {
+        if (
+          splitAsPdfjs53
+            ? !keepWhiteSpace && category.isWhitespace
+            : glyph.isSpace
+        ) {
           charSpacing += textState.wordSpacing;
         }
 
@@ -3477,6 +3487,7 @@ class PartialEvaluator {
         // preprocessor.read() already handles save, restore and transform
         // operations, so we don't need to worry about them here.
 
+        const previousState = textState;
         textState = stateManager.state;
         currentTextState ||= textState.clone();
         const fn = operation.fn;
@@ -3495,6 +3506,9 @@ class PartialEvaluator {
               break;
             }
 
+            if (splitAsPdfjs53) {
+              flushTextContentItem();
+            }
             textState.fontName = fontNameArg;
             textState.fontSize = fontSizeArg;
             next(handleSetFont(fontNameArg, null));
@@ -3551,7 +3565,7 @@ class PartialEvaluator {
             textMarkedContentLevel = markedContentLevel;
             break;
           case OPS.endText:
-            if (textMarkedContentLevel !== null) {
+            if (!splitAsPdfjs53 && textMarkedContentLevel !== null) {
               closePendingMarkedContentItems(textMarkedContentLevel);
               textMarkedContentLevel = null;
             }
@@ -3719,6 +3733,7 @@ class PartialEvaluator {
                     keepWhiteSpace,
                     prevRefs: seenRefs,
                     includeChars,
+                    itemSplit,
                   })
                   .then(function () {
                     if (!sinkWrapper.enqueueInvoked) {
@@ -3838,6 +3853,17 @@ class PartialEvaluator {
             break;
           case OPS.setTextRenderingMode:
             textState.renderingMode = args[0];
+            break;
+          case OPS.restore:
+            if (
+              splitAsPdfjs53 &&
+              previousState &&
+              (previousState.font !== textState.font ||
+                previousState.fontSize !== textState.fontSize ||
+                previousState.fontName !== textState.fontName)
+            ) {
+              flushTextContentItem();
+            }
             break;
         } // switch
         if (textContent.items.length >= sink.desiredSize) {
