@@ -5747,7 +5747,7 @@ have written that much by now. So, here’s to squashing bugs.`);
       await loadingTask.destroy();
     });
 
-    describe("rendering mode and rise of chars", function () {
+    describe("rendering mode, rise and clip of chars", function () {
       const streamObject = (num, dict, data) =>
         `${num} 0 obj\n<< ${dict} /Length ${data.length} >>\n` +
         `stream\n${data}\nendstream\nendobj\n`;
@@ -5766,7 +5766,7 @@ have written that much by now. So, here’s to squashing bugs.`);
           "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
           "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
           "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] " +
-            "/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> " +
+            "/Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 7 0 R >> " +
             "/XObject << /Fm0 6 0 R >> >> >>\nendobj\n",
           streamObject(4, "", content),
           "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\n" +
@@ -5777,6 +5777,9 @@ have written that much by now. So, here’s to squashing bugs.`);
               "/Resources << /Font << /F1 5 0 R >> >>",
             xobject
           ),
+          "7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica " +
+            "/FirstChar 35 /LastChar 35 /Widths [1000] " +
+            "/Encoding << /Differences [35 /uni0336] >> >>\nendobj\n",
         ]);
 
       it("gives the rendering mode of the graphics state", async function () {
@@ -5814,6 +5817,92 @@ have written that much by now. So, here’s to squashing bugs.`);
           ["D", 0],
         ]);
         expect(new Set(chars.map(({ baseline }) => baseline)).size).toEqual(1);
+      });
+
+      describe("clip", function () {
+        const show = (text, x, y) =>
+          `BT /F1 10 Tf 1 0 0 1 ${x} ${y} Tm (${text}) Tj ET `;
+
+        async function getClipped(content, xobject) {
+          const chars = await getChars({ data: pdfWith(content, xobject) });
+          return chars
+            .filter(({ clipped }) => clipped)
+            .map(({ c }) => c)
+            .join("");
+        }
+
+        it("marks the chars outside the clipping path until it is restored", async function () {
+          const clipped = await getClipped(
+            `q 50 50 50 50 re W n ${show("A", 60, 60)}${show("B", 60, 20)}Q ` +
+              show("C", 60, 20)
+          );
+
+          expect(clipped).toEqual("B");
+        });
+
+        it("marks the chars outside one of two clipping paths", async function () {
+          const clipped = await getClipped(
+            "0 0 100 200 re W n 50 0 150 200 re W* n " +
+              show("A", 10, 60) +
+              show("B", 60, 60) +
+              show("C", 110, 60)
+          );
+
+          expect(clipped).toEqual("AC");
+        });
+
+        it("reads the clipping path in the space where it is drawn", async function () {
+          const clipped = await getClipped(
+            `q 2 0 0 2 0 0 cm 50 50 25 25 re W n 0.5 0 0 0.5 0 0 cm ${show("A", 60, 60)}` +
+              `${show("B", 110, 110)}Q`
+          );
+
+          expect(clipped).toEqual("A");
+        });
+
+        it("reads lines and curves of a clipping path", async function () {
+          const clipped = await getClipped(
+            "50 50 m 60 100 90 100 100 50 c 75 40 l h W n " +
+              show("A", 60, 80) +
+              show("B", 60, 110) +
+              show("C", 60, 42)
+          );
+
+          expect(clipped).toEqual("B");
+        });
+
+        it("does not clip with a path that is only painted", async function () {
+          const clipped = await getClipped(
+            `50 50 50 50 re f ${show("A", 10, 10)}`
+          );
+
+          expect(clipped).toEqual("");
+        });
+
+        it("marks the chars outside the box of a Form XObject", async function () {
+          const clipped = await getClipped(
+            `q 0.5 0 0 0.5 0 0 cm /Fm0 Do Q ${show("C", 150, 10)}`,
+            show("A", 180, 10) + show("B", 210, 10)
+          );
+
+          expect(clipped).toEqual("B");
+        });
+
+        it("reads the place of a char with its text rise", async function () {
+          const clipped = await getClipped(
+            "50 50 50 50 re W n BT /F1 10 Tf 60 30 Td 25 Ts (A) Tj 0 Ts (B) Tj ET"
+          );
+
+          expect(clipped).toEqual("B");
+        });
+
+        it("reads the width that the font gives a diacritic", async function () {
+          const clipped = await getClipped(
+            "55 50 50 50 re W n BT /F2 10 Tf 50 60 Td (#) Tj ET"
+          );
+
+          expect(clipped).toEqual("");
+        });
       });
     });
 
