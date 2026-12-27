@@ -266,7 +266,12 @@ class TextLayer {
     if (this.#disableProcessItems) {
       return;
     }
-    this.#layoutTextParams.ctx ??= TextLayer.#getCtx(this.#lang);
+    if (!this.#layoutTextParams.ctx) {
+      this.#layoutTextParams.ctx = TextLayer.#getCtx(this.#lang);
+      // A generic font family is another font in another language, hence don't
+      // inherit the language of the page but use the one of the canvas.
+      this.#rootContainer.lang = this.#lang || "";
+    }
 
     const textDivs = this.#textDivs,
       textContentItemsStr = this.#textContentItemsStr;
