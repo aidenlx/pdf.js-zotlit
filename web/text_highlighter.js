@@ -160,7 +160,6 @@ class TextHighlighter {
     const { findController, pageIdx } = this;
     const { textContentItemsStr, textDivs } = this;
 
-    const isSelectedPage = pageIdx === findController.selected.pageIdx;
     const selectedMatchIdx = findController.selected.matchIdx;
     const highlightAll = findController.state.highlightAll;
     let prevEnd = null;
@@ -202,21 +201,12 @@ class TextHighlighter {
       return 0;
     }
 
-    let i0 = selectedMatchIdx,
-      i1 = i0 + 1;
-    if (highlightAll) {
-      i0 = 0;
-      i1 = matches.length;
-    } else if (!isSelectedPage) {
-      // Not highlighting all and this isn't the selected page, so do nothing.
-      return;
-    }
-
     let lastDivIdx = -1;
     let lastOffset = -1;
-    for (let i = i0; i < i1; i++) {
-      const match = matches[i];
-      const begin = match.begin;
+    for (const { begin, end, isSelected } of matches) {
+      if (!highlightAll && !isSelected) {
+        continue;
+      }
       if (begin.divIdx === lastDivIdx && begin.offset === lastOffset) {
         // It's possible to be in this situation if we searched for a 'f' and we
         // have a ligature 'ff' in the text. The 'ff' has to be highlighted two
@@ -226,8 +216,6 @@ class TextHighlighter {
       lastDivIdx = begin.divIdx;
       lastOffset = begin.offset;
 
-      const end = match.end;
-      const isSelected = isSelectedPage && i === selectedMatchIdx;
       const highlightSuffix = isSelected ? " selected" : "";
       let selectedSpan = null;
 
@@ -303,10 +291,11 @@ class TextHighlighter {
     }
     // Convert the matches on the `findController` into the match format
     // used for the textLayer.
-    const pageMatches = findController.pageMatches[pageIdx] || null;
-    const pageMatchesLength = findController.pageMatchesLength[pageIdx] || null;
-
-    this.matches = this._convertMatches(pageMatches, pageMatchesLength);
+    const parts = findController.getMatchParts(pageIdx);
+    this.matches = this._convertMatches(
+      parts.map(({ start }) => start),
+      parts.map(({ length }) => length)
+    ).map((match, i) => ({ ...match, isSelected: parts[i].isSelected }));
     this._renderMatches(this.matches);
   }
 }

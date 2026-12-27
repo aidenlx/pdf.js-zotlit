@@ -15,6 +15,7 @@
 
 /** @typedef {import("../src/display/api").PDFDocumentProxy} PDFDocumentProxy */
 /** @typedef {import("./event_utils").EventBus} EventBus */
+/** @typedef {import("../src/display/api").TextItem} TextItem */
 /** @typedef {import("./pdf_link_service.js").PDFLinkService} PDFLinkService */
 
 import { getNormalizeWithNFKC, isEntireWord } from "./pdf_find_utils.js";
@@ -398,6 +399,95 @@ function getOriginalIndex(diffs, pos, len) {
   return [oldStart, oldLen];
 }
 
+const MIN_SEAM_LENGTH = 500;
+
+function getRunningText({ items }, furniture, pageIdx) {
+  const parts = [];
+  let start = 0;
+  for (const [i, { str, hasEOL }] of items.entries()) {
+    if (!furniture.has(i)) {
+      parts.push({ pageIdx, start, length: str.length, str, hasEOL });
+    }
+    start += str.length;
+  }
+  return parts;
+}
+
+function takeSeamParts(textParts) {
+  const parts = [];
+  let length = 0;
+  for (const part of textParts) {
+    if (length >= MIN_SEAM_LENGTH) {
+      break;
+    }
+    if (length > 0 || part.str.trim()) {
+      parts.push(part);
+      length += part.length;
+    }
+  }
+  return { parts, length };
+}
+
+function getSeam(textBefore, textAfter) {
+  const before = takeSeamParts(textBefore.toReversed());
+  const after = takeSeamParts(textAfter);
+  if (before.length === 0 || after.length === 0) {
+    return null;
+  }
+  const [lastBefore] = before.parts;
+  const parts = [...before.parts.reverse(), ...after.parts];
+  return {
+    parts,
+    pageEnd: before.length,
+    text: parts
+      .map(part =>
+        part.hasEOL || part === lastBefore ? `${part.str}\n` : part.str
+      )
+      .join(""),
+  };
+}
+
+function getRangesOnPages(parts, start, end) {
+  const ranges = [];
+  let offset = 0;
+  for (const part of parts) {
+    const from = Math.max(start - offset, 0);
+    const to = Math.min(end - offset, part.length);
+    if (from < to) {
+      const last = ranges.at(-1);
+      if (
+        last?.pageIdx === part.pageIdx &&
+        last.start + last.length === part.start + from
+      ) {
+        last.length += to - from;
+      } else {
+        ranges.push({
+          pageIdx: part.pageIdx,
+          start: part.start + from,
+          length: to - from,
+        });
+      }
+    }
+    offset += part.length;
+  }
+  return ranges;
+}
+
+/**
+ * @typedef {object} FindPage
+ * @property {Array<TextItem>} items
+ * @property {Array<number>} view
+ * @property {number} rotate
+ */
+
+/**
+ * Gives for each page the indices of the text items that are not in the running
+ * text, such as page numbers.
+ * @callback GetFurniture
+ * @param {Array<Promise<FindPage>>} pages
+ * @returns {Array<Promise<Set<number>>>}
+ */
+
 /**
  * @typedef {object} PDFFindControllerOptions
  * @property {PDFLinkService} linkService - The navigation/linking service.
@@ -409,6 +499,11 @@ function getOriginalIndex(diffs, pos, len) {
  * @property {boolean} [updateMatchesCountOnProgress] - True if the matches
  *   count must be updated on progress or only when the last page is reached.
  *   The default value is `true`.
+ * @property {(text: string) => string} [foldText] - Gives all variants of a
+ *   character the same character, in the query and in the text of the pages.
+ *   The length of the text must stay.
+ * @property {GetFurniture} [getFurniture] - With this option a match can start
+ *   on one page and end on the next one.
  */
 
 /**
@@ -427,6 +522,10 @@ class PDFFindController {
 
   #savedPageData = null;
 
+  #foldText = null;
+
+  #getFurniture = null;
+
   /**
    * @param {PDFFindControllerOptions} options
    */
@@ -435,11 +534,15 @@ class PDFFindController {
     eventBus,
     delay = 250,
     updateMatchesCountOnProgress = true,
+    foldText = text => text,
+    getFurniture = null,
   }) {
     this._linkService = linkService;
     this._eventBus = eventBus;
     this.#updateMatchesCountOnProgress = updateMatchesCountOnProgress;
     this.#delay = delay;
+    this.#foldText = foldText;
+    this.#getFurniture = getFurniture;
 
     /**
      * Callback used to check if a `pageNumber` is currently visible.
@@ -463,6 +566,29 @@ class PDFFindController {
 
   get pageMatchesLength() {
     return this._pageMatchesLength;
+  }
+
+  /**
+   * The parts of a page that matches cover, in the order of the text. A match
+   * over a page end covers a part of both pages.
+   * @param {number} pageIndex
+   * @returns {Array<{ start: number, length: number, isSelected: boolean }>}
+   */
+  getMatchParts(pageIndex) {
+    const { pageIdx, matchIdx } = this._selected;
+    const lengths = this._pageMatchesLength[pageIndex];
+    const parts = (this._pageMatches[pageIndex] || []).map((start, i) => ({
+      start,
+      length: lengths[i],
+      isSelected: pageIndex === pageIdx && i === matchIdx,
+    }));
+    for (const { start, length, match } of this._pageMatchRests[pageIndex] ||
+      []) {
+      const isSelected =
+        match.pageIdx === pageIdx && match.matchIdx === matchIdx;
+      parts.push({ start, length, isSelected });
+    }
+    return parts.sort((a, b) => a.start - b.start);
   }
 
   get selected() {
@@ -585,6 +711,7 @@ class PDFFindController {
     this._pdfDocument = null;
     this._pageMatches = [];
     this._pageMatchesLength = [];
+    this._pageMatchRests = [];
     this.#visitedPagesCount = 0;
     this.#state = null;
     // Currently selected match.
@@ -602,6 +729,8 @@ class PDFFindController {
     this._pageContents = []; // Stores the normalized text for each page.
     this._pageDiffs = [];
     this._hasDiacritics = [];
+    this._seamPromises = [];
+    this._pageSeams = [];
     this._matchesCountTotal = 0;
     this._pagesToSearch = null;
     this._pendingFindMatches = new Set();
@@ -622,13 +751,18 @@ class PDFFindController {
     if (typeof query === "string") {
       if (query !== this._rawQuery) {
         this._rawQuery = query;
-        [this._normalizedQuery] = normalize(query);
+        [this._normalizedQuery] = this.#normalize(query);
       }
       return this._normalizedQuery;
     }
     // We don't bother caching the normalized search query in the Array-case,
     // since this code-path is *essentially* unused in the default viewer.
-    return (query || []).filter(Boolean).map(q => normalize(q)[0]);
+    return (query || []).filter(Boolean).map(q => this.#normalize(q)[0]);
+  }
+
+  #normalize(text) {
+    const [normalized, diffs, hasDiacritics] = normalize(text);
+    return [this.#foldText(normalized), diffs, hasDiacritics];
   }
 
   #shouldDirtyMatch(state) {
@@ -790,6 +924,7 @@ class PDFFindController {
         matchesLength.push(matchLen);
       }
     });
+    this.#calculateMatchOverPageEnd(query, pageIndex);
 
     // When `highlightAll` is set, ensure that the matches on previously
     // rendered (and still active) pages are correctly highlighted.
@@ -815,6 +950,31 @@ class PDFFindController {
     }
   }
 
+  #calculateMatchOverPageEnd(query, pageIndex) {
+    const seam = this._pageSeams[pageIndex];
+    if (!seam) {
+      return;
+    }
+    const { content, diffs, hasDiacritics, parts, pageEnd } = seam;
+    const matches = this._pageMatches[pageIndex];
+    this.match(query, content, pageIndex, hasDiacritics)?.forEach(
+      ({ index, length }) => {
+        const [start, matchLen] = getOriginalIndex(diffs, index, length);
+        const end = start + matchLen;
+        if (start >= pageEnd || end <= pageEnd) {
+          return;
+        }
+        const [first, ...rests] = getRangesOnPages(parts, start, end);
+        const match = { pageIdx: pageIndex, matchIdx: matches.length };
+        matches.push(first.start);
+        this._pageMatchesLength[pageIndex].push(first.length);
+        for (const rest of rests) {
+          (this._pageMatchRests[rest.pageIdx] ||= []).push({ ...rest, match });
+        }
+      }
+    );
+  }
+
   /**
    * @typedef {object} FindMatch
    * @property {number} index - The start of the matched text in the page's
@@ -826,12 +986,16 @@ class PDFFindController {
    * @param {string | string[]} query - The search query.
    * @param {string} pageContent - The text content of the page to search in.
    * @param {number} pageIndex - The index of the page that is being processed.
+   * @param {boolean} [hasDiacritics]
    * @returns {FindMatch[] | undefined} An array of matches in the provided
    *   page.
    */
-  match(query, pageContent, pageIndex) {
-    const hasDiacritics = this._hasDiacritics[pageIndex];
-
+  match(
+    query,
+    pageContent,
+    pageIndex,
+    hasDiacritics = this._hasDiacritics[pageIndex]
+  ) {
     let isUnicode = false;
     if (typeof query === "string") {
       [isUnicode, query] = this.#convertToRegExpString(query, hasDiacritics);
@@ -885,9 +1049,12 @@ class PDFFindController {
     let deferred = Promise.resolve();
     const textOptions = { disableNormalization: true };
     const pdfDoc = this._pdfDocument;
+    const findPages = [];
     for (let i = 0, ii = this._linkService.pagesCount; i < ii; i++) {
       const { promise, resolve } = Promise.withResolvers();
       this._extractTextPromises[i] = promise;
+      let findPage = { items: [], view: [0, 0, 0, 0], rotate: 0 };
+      findPages[i] = promise.then(() => findPage);
 
       deferred = deferred.then(async () => {
         if (pdfDoc !== this._pdfDocument) {
@@ -902,6 +1069,8 @@ class PDFFindController {
             resolve();
             return;
           }
+          const { view, rotate } = pdfPage;
+          findPage = { items: textContent.items, view, rotate };
           const strBuf = [];
 
           for (const textItem of textContent.items) {
@@ -912,7 +1081,7 @@ class PDFFindController {
           }
           // Store the normalized page content (text items) as one string.
           [this._pageContents[i], this._pageDiffs[i], this._hasDiacritics[i]] =
-            normalize(strBuf.join(""));
+            this.#normalize(strBuf.join(""));
         } catch (ex) {
           if (pdfDoc !== this._pdfDocument) {
             resolve();
@@ -925,6 +1094,28 @@ class PDFFindController {
         }
         resolve();
       });
+    }
+    if (this.#getFurniture) {
+      this.#extractSeams(findPages);
+    }
+  }
+
+  #extractSeams(findPages) {
+    const pageSeams = this._pageSeams;
+    const furniture = this.#getFurniture(findPages);
+    const texts = findPages.map(async (findPage, i) =>
+      getRunningText(await findPage, await furniture[i], i)
+    );
+    for (let i = 0, ii = texts.length - 1; i < ii; i++) {
+      this._seamPromises[i] = Promise.all([texts[i], texts[i + 1]]).then(
+        ([textBefore, textAfter]) => {
+          const seam = getSeam(textBefore, textAfter);
+          if (seam) {
+            const [content, diffs, hasDiacritics] = this.#normalize(seam.text);
+            pageSeams[i] = { ...seam, content, diffs, hasDiacritics };
+          }
+        }
+      );
     }
   }
 
@@ -940,6 +1131,12 @@ class PDFFindController {
       source: this,
       pageIndex: index,
     });
+    if (this._pageMatchRests[index + 1]) {
+      this._eventBus.dispatch("updatetextlayermatches", {
+        source: this,
+        pageIndex: index + 1,
+      });
+    }
   }
 
   #updateAllPages() {
@@ -966,6 +1163,7 @@ class PDFFindController {
       this._resumePageIdx = null;
       this._pageMatches.length = 0;
       this._pageMatchesLength.length = 0;
+      this._pageMatchRests.length = 0;
       this.#visitedPagesCount = 0;
       this._matchesCountTotal = 0;
 
@@ -977,10 +1175,12 @@ class PDFFindController {
           continue;
         }
         this._pendingFindMatches.add(i);
-        this._extractTextPromises[i].then(() => {
-          this._pendingFindMatches.delete(i);
-          this.#calculateMatch(i);
-        });
+        Promise.all([this._extractTextPromises[i], this._seamPromises[i]]).then(
+          () => {
+            this._pendingFindMatches.delete(i);
+            this.#calculateMatch(i);
+          }
+        );
       }
     }
 
@@ -1165,6 +1365,8 @@ class PDFFindController {
     const prevContents = this._pageContents;
     const prevDiffs = this._pageDiffs;
     const prevDiacritics = this._hasDiacritics;
+    this._seamPromises = [];
+    this._pageSeams = [];
     const extractTextPromises = (this._extractTextPromises = []);
     const pageContents = (this._pageContents = []);
     const pageDiffs = (this._pageDiffs = []);
