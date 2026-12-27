@@ -1047,7 +1047,7 @@ class PDFFindController {
     }
 
     let deferred = Promise.resolve();
-    const textOptions = { disableNormalization: true };
+    const textOptions = { disableNormalization: true, includeClipped: true };
     const pdfDoc = this._pdfDocument;
     const findPages = [];
     for (let i = 0, ii = this._linkService.pagesCount; i < ii; i++) {
@@ -1074,6 +1074,10 @@ class PDFFindController {
           const strBuf = [];
 
           for (const textItem of textContent.items) {
+            if (textItem.clipped) {
+              // The offsets of the text layer count this text too.
+              textItem.str = " ".repeat(textItem.str.length);
+            }
             strBuf.push(textItem.str);
             if (textItem.hasEOL) {
               strBuf.push("\n");

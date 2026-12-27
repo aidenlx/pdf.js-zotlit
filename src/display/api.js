@@ -1183,6 +1183,8 @@ class PDFDocumentProxy {
  *   normalized in the worker-thread. The default is `false`.
  * @property {boolean} [includeChars] - When true each {@link TextItem} carries
  *   `chars`, one record per glyph. The default is `false`.
+ * @property {boolean} [includeClipped] - When true each {@link TextItem}
+ *   carries `clipped`. The default is `false`.
  * @property {"pdfjs-5.3"} [itemSplit] - With `"pdfjs-5.3"` the text is split
  *   into items as PDF.js 5.3 splits it, so that an item index from that
  *   version names the same item. The word and char spacing then also move the
@@ -1213,6 +1215,9 @@ class PDFDocumentProxy {
  *   line-break.
  * @property {Array<TextChar>} [chars] - One record per glyph, except spaces
  *   and control characters. Only present when `includeChars` is true.
+ * @property {boolean} [clipped] - Whether the page shows no glyph of the text,
+ *   as `clipped` of {@link TextChar}. Only present when `includeClipped` is
+ *   true.
  */
 
 /**
@@ -1798,6 +1803,7 @@ class PDFPageProxy {
     includeMarkedContent = false,
     disableNormalization = false,
     includeChars = false,
+    includeClipped = false,
     itemSplit = null,
   } = {}) {
     const TEXT_CONTENT_CHUNK_SIZE = 100;
@@ -1810,6 +1816,7 @@ class PDFPageProxy {
         includeMarkedContent: includeMarkedContent === true,
         disableNormalization: disableNormalization === true,
         includeChars: includeChars === true,
+        includeClipped: includeClipped === true,
         itemSplit: itemSplit === "pdfjs-5.3" ? itemSplit : null,
       },
       {

@@ -49,6 +49,25 @@ class MockLinkService extends SimpleLinkService {
   }
 }
 
+const pdfObject = (num, dict) => `${num} 0 obj\n<< ${dict} >>\nendobj\n`;
+
+function buildPdf(content) {
+  return (
+    "%PDF-1.7\n" +
+    pdfObject(1, "/Type /Catalog /Pages 2 0 R") +
+    pdfObject(2, "/Type /Pages /Kids [3 0 R] /Count 1") +
+    pdfObject(
+      3,
+      "/Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R " +
+        "/Resources << /Font << /F1 4 0 R >> >>"
+    ) +
+    pdfObject(4, "/Type /Font /Subtype /Type1 /BaseFont /Helvetica") +
+    `5 0 obj\n<< /Length ${content.length} >>\n` +
+    `stream\n${content}\nendstream\nendobj\n` +
+    "trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n"
+  );
+}
+
 async function initPdfFindController(
   filename,
   updateMatchesCountOnProgress = true,
@@ -56,9 +75,11 @@ async function initPdfFindController(
   hostOptions = undefined
 ) {
   const loadingTask = getDocument(
-    buildGetDocumentParams(filename || tracemonkeyFileName, {
-      cMapUrl: CMAP_URL,
-    })
+    filename?.data
+      ? filename
+      : buildGetDocumentParams(filename || tracemonkeyFileName, {
+          cMapUrl: CMAP_URL,
+        })
   );
   const pdfDocument = await loadingTask.promise;
 
@@ -1461,6 +1482,34 @@ describe("pdf_find_controller", function () {
         pageIndex: 3,
         matchIndex: 0,
       },
+    });
+
+    pdfFindController.setDocument(null);
+    await loadingTask.destroy();
+  });
+
+  it("performs a search where the page does not show one of the results", async function () {
+    const { eventBus, loadingTask, pdfFindController } =
+      await initPdfFindController({
+        data: buildPdf(
+          "q 0 100 200 100 re W n BT /F1 10 Tf 20 50 Td (Hidden rivers) Tj ET Q " +
+            "BT /F1 10 Tf 20 20 Td (Shown rivers) Tj ET"
+        ),
+      });
+
+    await testSearch({
+      eventBus,
+      pdfFindController,
+      state: {
+        query: "rivers",
+      },
+      matchesPerPage: [1],
+      selectedMatch: {
+        pageIndex: 0,
+        matchIndex: 0,
+      },
+      pageMatches: [["Hidden riversShown ".length]],
+      pageMatchesLength: [["rivers".length]],
     });
 
     pdfFindController.setDocument(null);
