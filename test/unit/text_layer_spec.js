@@ -303,4 +303,65 @@ describe("textLayer", function () {
 
     await loadingTask.destroy();
   });
+
+  it("lays out the text in the language it was measured in", async function () {
+    if (isNodeJS) {
+      pending("document.createElement is not supported in Node.js.");
+    }
+    const loadingTask = getDocument(buildGetDocumentParams("basicapi.pdf"));
+    const pdfDocument = await loadingTask.promise;
+    const page = await pdfDocument.getPage(1);
+
+    const width = 300;
+    const item = {
+      str: "If one of the guards fails",
+      dir: "ltr",
+      width,
+      height: 20,
+      transform: [20, 0, 0, 20, 50, 700],
+      fontName: "g_d0_f1",
+      hasEOL: false,
+    };
+    const styles = {
+      g_d0_f1: {
+        ascent: 0.75,
+        descent: -0.25,
+        fontFamily: "sans-serif",
+        vertical: false,
+      },
+    };
+
+    // A generic font family can resolve to another font for each language.
+    const root = document.documentElement;
+    const rootLang = root.lang;
+    root.lang = "ja";
+
+    for (const lang of [null, "en"]) {
+      const container = document.createElement("div");
+      document.body.append(container);
+
+      const textLayer = new TextLayer({
+        textContentSource: { items: [item], styles, lang },
+        container,
+        viewport: page.getViewport({ scale: 1 }),
+      });
+      await textLayer.render();
+
+      const [textDiv] = textLayer.textDivs;
+      expect(textDiv.closest("[lang]").lang).toEqual(lang ?? "");
+
+      textDiv.style.position = "absolute";
+      textDiv.style.whiteSpace = "pre";
+      textDiv.style.fontSize = "20px";
+      const scaleX = parseFloat(textDiv.style.getPropertyValue("--scale-x"));
+      expect(
+        Math.abs(textDiv.getBoundingClientRect().width * scaleX - width)
+      ).toBeLessThan(1);
+
+      container.remove();
+    }
+    root.lang = rootLang;
+
+    await loadingTask.destroy();
+  });
 });
