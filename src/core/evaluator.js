@@ -2456,7 +2456,13 @@ class PartialEvaluator {
     // Ensure that `resources`/`stateManager` is correctly initialized,
     // even if the provided parameter is e.g. `null`.
     resources ||= Dict.empty;
-    stateManager ||= new StateManager(new TextState());
+    if (!stateManager) {
+      stateManager = new StateManager(new TextState());
+      stateManager.state.clipBox = viewBox;
+    }
+    // The box around the current path, in PDF user space.
+    let pathBox = BBOX_INIT.slice();
+    let pendingClip = false;
 
     let markedContentLevel = 0;
     let textMarkedContentLevel = null;
@@ -3230,6 +3236,19 @@ class PartialEvaluator {
           }
         }
 
+        // The glyph as it is painted: `rect` has no text rise, and no width for
+        // a zero-width diacritic, which the font can give a wide glyph.
+        const glyphBox = [
+          rect[0],
+          rect[1] + textState.textRise,
+          rect[2],
+          rect[3] + textState.textRise,
+        ];
+        if (category.isZeroWidthDiacritic) {
+          glyphBox[font.vertical ? 1 : 2] =
+            glyphWidth * scale * (font.vertical ? 1 : textState.textHScale);
+        }
+
         const rect2 = [Infinity, Infinity, -Infinity, -Infinity];
         Util.axialAlignedBoundingBox(rect, m, rect2);
         rect = rect2;
@@ -3339,6 +3358,7 @@ class PartialEvaluator {
             rotation,
             diagonal,
             renderingMode: textState.renderingMode,
+            clipped: textState.isClipped(glyphBox, m),
           });
         }
 
@@ -3451,6 +3471,10 @@ class PartialEvaluator {
       sink.enqueue(textContent, length);
       textContent.items = [];
       textContent.styles = Object.create(null);
+    }
+
+    function addToPathBox(x0, y0, x1, y1) {
+      Util.axialAlignedBoundingBox([x0, y0, x1, y1], textState.ctm, pathBox);
     }
 
     const timeSlotManager = new TimeSlotManager();
@@ -3707,6 +3731,13 @@ class PartialEvaluator {
                 if (matrix) {
                   xObjStateManager.transform(matrix);
                 }
+                const bbox = lookupNormalRect(dict.getArray("BBox"), null);
+                if (includeChars && bbox) {
+                  const { state } = xObjStateManager;
+                  const formBox = BBOX_INIT.slice();
+                  Util.axialAlignedBoundingBox(bbox, state.ctm, formBox);
+                  state.clip(formBox);
+                }
 
                 const localResources = dict.get("Resources");
 
@@ -3853,6 +3884,43 @@ class PartialEvaluator {
             break;
           case OPS.setTextRenderingMode:
             textState.renderingMode = args[0];
+            break;
+          case OPS.moveTo:
+          case OPS.lineTo:
+          case OPS.curveTo:
+          case OPS.curveTo2:
+          case OPS.curveTo3:
+            if (includeChars) {
+              // A curve is inside the box around its control points.
+              for (let i = 0; i < args.length; i += 2) {
+                addToPathBox(args[i], args[i + 1], args[i], args[i + 1]);
+              }
+            }
+            break;
+          case OPS.rectangle:
+            if (includeChars) {
+              const [x, y, width, height] = args;
+              addToPathBox(x, y, x + width, y + height);
+            }
+            break;
+          case OPS.clip:
+          case OPS.eoClip:
+            pendingClip = includeChars;
+            break;
+          case OPS.stroke:
+          case OPS.closeStroke:
+          case OPS.fill:
+          case OPS.eoFill:
+          case OPS.fillStroke:
+          case OPS.eoFillStroke:
+          case OPS.closeFillStroke:
+          case OPS.closeEOFillStroke:
+          case OPS.endPath:
+            if (pendingClip) {
+              textState.clip(pathBox);
+              pendingClip = false;
+            }
+            pathBox = BBOX_INIT.slice();
             break;
           case OPS.restore:
             if (
@@ -5415,6 +5483,35 @@ class TextState {
   textRise = 0;
 
   renderingMode = TextRenderingMode.FILL;
+
+  // The box around the clipping region, in PDF user space. It can be larger
+  // than the region, so a glyph outside of it is never visible.
+  clipBox = null;
+
+  clip([left, bottom, right, top]) {
+    const box = this.clipBox;
+    // The states of the stack share the array.
+    this.clipBox = [
+      Math.max(box[0], left),
+      Math.max(box[1], bottom),
+      Math.min(box[2], right),
+      Math.min(box[3], top),
+    ];
+  }
+
+  isClipped(glyphBox, transform) {
+    const [left, bottom, right, top] = this.clipBox;
+    const box = BBOX_INIT.slice();
+    Util.axialAlignedBoundingBox(glyphBox, transform, box);
+    return (
+      left > right ||
+      bottom > top ||
+      box[0] > right ||
+      box[2] < left ||
+      box[1] > top ||
+      box[3] < bottom
+    );
+  }
 
   setTextMatrix(a, b, c, d, e, f) {
     const m = this.textMatrix;

@@ -1236,6 +1236,9 @@ class PDFDocumentProxy {
  * @property {boolean} diagonal - Whether `rotation` is not a multiple of 90.
  * @property {number} renderingMode - Text rendering mode of the PDF file, from
  *   0 to 7. The modes 3 and 7 paint nothing.
+ * @property {boolean} clipped - Whether the page does not show the glyph,
+ *   because it is outside the box around the clipping region, or outside the
+ *   view of the page.
  */
 
 /**
