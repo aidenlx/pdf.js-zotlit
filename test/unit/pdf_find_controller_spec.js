@@ -49,15 +49,37 @@ class MockLinkService extends SimpleLinkService {
   }
 }
 
+const pdfObject = (num, dict) => `${num} 0 obj\n<< ${dict} >>\nendobj\n`;
+
+function buildPdf(content) {
+  return (
+    "%PDF-1.7\n" +
+    pdfObject(1, "/Type /Catalog /Pages 2 0 R") +
+    pdfObject(2, "/Type /Pages /Kids [3 0 R] /Count 1") +
+    pdfObject(
+      3,
+      "/Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R " +
+        "/Resources << /Font << /F1 4 0 R >> >>"
+    ) +
+    pdfObject(4, "/Type /Font /Subtype /Type1 /BaseFont /Helvetica") +
+    `5 0 obj\n<< /Length ${content.length} >>\n` +
+    `stream\n${content}\nendstream\nendobj\n` +
+    "trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n"
+  );
+}
+
 async function initPdfFindController(
   filename,
   updateMatchesCountOnProgress = true,
-  matcher = undefined
+  matcher = undefined,
+  hostOptions = undefined
 ) {
   const loadingTask = getDocument(
-    buildGetDocumentParams(filename || tracemonkeyFileName, {
-      cMapUrl: CMAP_URL,
-    })
+    filename?.data
+      ? filename
+      : buildGetDocumentParams(filename || tracemonkeyFileName, {
+          cMapUrl: CMAP_URL,
+        })
   );
   const pdfDocument = await loadingTask.promise;
 
@@ -81,6 +103,7 @@ async function initPdfFindController(
     eventBus,
     updateMatchesCountOnProgress,
     delay: 0,
+    ...hostOptions,
   });
   pdfFindController.setDocument(pdfDocument); // Enable searching.
 
@@ -1378,6 +1401,116 @@ describe("pdf_find_controller", function () {
       pdfFindController.match(" \u0301 ", `.${" ".repeat(100000)}x`, 1)
     ).toEqual([]);
     expect(performance.now() - startTime).toBeLessThan(1000);
+
+    pdfFindController.setDocument(null);
+    await loadingTask.destroy();
+  });
+
+  it("performs a search where the text has a variant of a character of the query", async function () {
+    const { eventBus, loadingTask, pdfFindController } =
+      await initPdfFindController("issue15340.pdf", true, undefined, {
+        foldText: text => text.replaceAll(/[検检]/g, "檢"),
+      });
+
+    await testSearch({
+      eventBus,
+      pdfFindController,
+      state: {
+        query: "检知機構",
+      },
+      matchesPerPage: [1],
+      selectedMatch: {
+        pageIndex: 0,
+        matchIndex: 0,
+      },
+      pageMatches: [[29]],
+      pageMatchesLength: [[4]],
+    });
+
+    pdfFindController.setDocument(null);
+    await loadingTask.destroy();
+  });
+
+  it("performs a search where the end of a page divides a word of the result", async function () {
+    const { eventBus, loadingTask, pdfFindController } =
+      await initPdfFindController(null, true, undefined, {
+        getFurniture: pages => pages.map(async () => new Set()),
+      });
+
+    await testSearch({
+      eventBus,
+      pdfFindController,
+      state: {
+        query: "objects' representations are assigned",
+      },
+      matchesPerPage: [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      selectedMatch: {
+        pageIndex: 3,
+        matchIndex: 0,
+      },
+    });
+    expect(pdfFindController.getMatchParts(3)).toEqual([
+      { start: 7391, length: "objects’ rep-".length, isSelected: true },
+    ]);
+    expect(pdfFindController.getMatchParts(4)).toEqual([
+      {
+        start: 0,
+        length: "resentations are assigned".length,
+        isSelected: true,
+      },
+    ]);
+
+    pdfFindController.setDocument(null);
+    await loadingTask.destroy();
+  });
+
+  it("performs a search where a page number divides the result", async function () {
+    const { eventBus, loadingTask, pdfFindController } =
+      await initPdfFindController(null, true, undefined, {
+        getFurniture: pages =>
+          pages.map(async page => new Set([(await page).items.length - 1])),
+      });
+
+    await testSearch({
+      eventBus,
+      pdfFindController,
+      state: {
+        query: "instructions that ensure resentations",
+      },
+      matchesPerPage: [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      selectedMatch: {
+        pageIndex: 3,
+        matchIndex: 0,
+      },
+    });
+
+    pdfFindController.setDocument(null);
+    await loadingTask.destroy();
+  });
+
+  it("performs a search where the page does not show one of the results", async function () {
+    const { eventBus, loadingTask, pdfFindController } =
+      await initPdfFindController({
+        data: buildPdf(
+          "q 0 100 200 100 re W n BT /F1 10 Tf 20 50 Td (Hidden rivers) Tj ET Q " +
+            "BT /F1 10 Tf 20 20 Td (Shown rivers) Tj ET"
+        ),
+      });
+
+    await testSearch({
+      eventBus,
+      pdfFindController,
+      state: {
+        query: "rivers",
+      },
+      matchesPerPage: [1],
+      selectedMatch: {
+        pageIndex: 0,
+        matchIndex: 0,
+      },
+      pageMatches: [["Hidden riversShown ".length]],
+      pageMatchesLength: [["rivers".length]],
+    });
 
     pdfFindController.setDocument(null);
     await loadingTask.destroy();

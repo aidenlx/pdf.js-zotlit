@@ -2432,6 +2432,7 @@ class PartialEvaluator {
     prevRefs = null,
     intersector = null,
     includeChars = false,
+    includeClipped = false,
     itemSplit = null,
   }) {
     if (stream.isAsync) {
@@ -2492,6 +2493,7 @@ class PartialEvaluator {
       fontName: null,
       hasEOL: false,
       chars: [],
+      isClipped: true,
     };
 
     // Use a circular buffer (length === 2) to save the last chars in the
@@ -2586,6 +2588,7 @@ class PartialEvaluator {
 
     let textState, currentTextState;
     const splitAsPdfjs53 = itemSplit === "pdfjs-5.3";
+    const followClip = includeChars || includeClipped;
 
     function pushWhitespace({
       width = 0,
@@ -2734,6 +2737,7 @@ class PartialEvaluator {
         fontName: textChunk.fontName,
         hasEOL: textChunk.hasEOL,
         ...(includeChars && { chars: textChunk.chars }),
+        ...(includeClipped && { clipped: textChunk.isClipped }),
       };
     }
 
@@ -3249,6 +3253,9 @@ class PartialEvaluator {
             glyphWidth * scale * (font.vertical ? 1 : textState.textHScale);
         }
 
+        const isGlyphClipped = followClip && textState.isClipped(glyphBox, m);
+        textChunk.isClipped &&= isGlyphClipped;
+
         const rect2 = [Infinity, Infinity, -Infinity, -Infinity];
         Util.axialAlignedBoundingBox(rect, m, rect2);
         rect = rect2;
@@ -3358,7 +3365,7 @@ class PartialEvaluator {
             rotation,
             diagonal,
             renderingMode: textState.renderingMode,
-            clipped: textState.isClipped(glyphBox, m),
+            clipped: isGlyphClipped,
           });
         }
 
@@ -3445,6 +3452,7 @@ class PartialEvaluator {
       textContentItem.initialized = false;
       textContentItem.str.length = 0;
       textContentItem.chars = [];
+      textContentItem.isClipped = true;
     }
 
     function closePendingMarkedContentItems(level = 0) {
@@ -3732,7 +3740,7 @@ class PartialEvaluator {
                   xObjStateManager.transform(matrix);
                 }
                 const bbox = lookupNormalRect(dict.getArray("BBox"), null);
-                if (includeChars && bbox) {
+                if (followClip && bbox) {
                   const { state } = xObjStateManager;
                   const formBox = BBOX_INIT.slice();
                   Util.axialAlignedBoundingBox(bbox, state.ctm, formBox);
@@ -3764,6 +3772,7 @@ class PartialEvaluator {
                     keepWhiteSpace,
                     prevRefs: seenRefs,
                     includeChars,
+                    includeClipped,
                     itemSplit,
                   })
                   .then(function () {
@@ -3890,7 +3899,7 @@ class PartialEvaluator {
           case OPS.curveTo:
           case OPS.curveTo2:
           case OPS.curveTo3:
-            if (includeChars) {
+            if (followClip) {
               // A curve is inside the box around its control points.
               for (let i = 0; i < args.length; i += 2) {
                 addToPathBox(args[i], args[i + 1], args[i], args[i + 1]);
@@ -3898,14 +3907,14 @@ class PartialEvaluator {
             }
             break;
           case OPS.rectangle:
-            if (includeChars) {
+            if (followClip) {
               const [x, y, width, height] = args;
               addToPathBox(x, y, x + width, y + height);
             }
             break;
           case OPS.clip:
           case OPS.eoClip:
-            pendingClip = includeChars;
+            pendingClip = followClip;
             break;
           case OPS.stroke:
           case OPS.closeStroke:

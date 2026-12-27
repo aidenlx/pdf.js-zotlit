@@ -687,6 +687,7 @@ class Page {
     sink,
     intersector = null,
     includeChars = false,
+    includeClipped = false,
     itemSplit = null,
   }) {
     const contentStreamPromise = this.getContentStream();
@@ -716,6 +717,7 @@ class Page {
       lang,
       intersector,
       includeChars,
+      includeClipped,
       itemSplit,
     });
   }
