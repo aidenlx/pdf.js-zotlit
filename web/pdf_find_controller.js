@@ -129,15 +129,16 @@ function normalize(text, options = {}) {
     // 30A0-30FF: Katakana
     const CJK = "(?:\\p{Ideographic}|[\u3040-\u30FF])";
     const HKDiacritics = "(?:\u3099|\u309A)";
-    const BrokenWord = `\\p{Ll}-\\n(?=\\p{Ll})|\\p{Lu}-\\n(?=\\p{L})`;
+    const HyphenEOL = "[-\u2010]\\n";
+    const BrokenWord = `\\p{Ll}${HyphenEOL}(?=\\p{Ll})|\\p{Lu}${HyphenEOL}(?=\\p{L})`;
 
     const regexps = [
       /* p1 */ `[${replace}]`,
       /* p2 */ `[${toNormalizeWithNFKC}]`,
       /* p3 */ `${HKDiacritics}\\n`,
-      /* p4 */ "\\p{M}+(?:-\\n)?",
+      /* p4 */ `\\p{M}+(?:${HyphenEOL})?`,
       /* p5 */ `${BrokenWord}`,
-      /* p6 */ "\\S-\\n",
+      /* p6 */ `\\S${HyphenEOL}`,
       /* p7 */ `${CJK}\\n`,
       /* p8 */ "\\n",
       /* p9 */ hasSyllables
@@ -293,7 +294,7 @@ function normalize(text, options = {}) {
           // Keep the - but remove the EOL.
           shiftOrigin += 1;
           eol += 1;
-          return p5.slice(0, -1);
+          return `${p5.slice(0, -2)}-`;
         }
         // In "X-\ny", "-\n" is removed because an hyphen at the end of a line
         // between two letters is likely here to mark a break in a word.
@@ -315,7 +316,7 @@ function normalize(text, options = {}) {
         // Only remove the newline.
         shiftOrigin += 1;
         eol += 1;
-        return p6.slice(0, -1);
+        return `${p6.slice(0, -2)}-`;
       }
 
       if (p7) {

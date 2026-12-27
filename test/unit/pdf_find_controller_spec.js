@@ -1410,6 +1410,39 @@ describe("pdf_find_controller", function () {
     await loadingTask.destroy();
   });
 
+  it("performs a search where a U+2010 hyphen divides a word of the result", async function () {
+    const { eventBus, loadingTask, pdfFindController } =
+      await initPdfFindController("issue15340.pdf");
+    pdfFindController.setDocument({
+      getPage: async () => ({
+        getTextContent: async () => ({
+          items: [
+            { str: "inter\u2010", hasEOL: true },
+            { str: "national law", hasEOL: false },
+          ],
+        }),
+      }),
+    });
+
+    await testSearch({
+      eventBus,
+      pdfFindController,
+      state: {
+        query: "international",
+      },
+      matchesPerPage: [1],
+      selectedMatch: {
+        pageIndex: 0,
+        matchIndex: 0,
+      },
+      pageMatches: [[0]],
+      pageMatchesLength: [["inter\u2010national".length]],
+    });
+
+    pdfFindController.setDocument(null);
+    await loadingTask.destroy();
+  });
+
   it("performs a search where the end of a page divides a word of the result", async function () {
     const { eventBus, loadingTask, pdfFindController } =
       await initPdfFindController(null, true, undefined, {
