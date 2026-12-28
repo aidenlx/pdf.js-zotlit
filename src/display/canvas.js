@@ -18,6 +18,16 @@ import {
   Dependencies,
 } from "./canvas_dependency_tracker.js";
 import {
+  computeLuminance,
+  getCurrentTransform,
+  getCurrentTransformInverse,
+  getRGB,
+  getRGBA,
+  makePathFromDrawOPS,
+  OutputScale,
+  PixelsPerInch,
+} from "./display_utils.js";
+import {
   convertBlackAndWhiteToRGBA,
   convertRGBToRGBA,
 } from "../shared/image_utils.js";
@@ -38,14 +48,6 @@ import {
   Util,
   warn,
 } from "../shared/util.js";
-import {
-  getCurrentTransform,
-  getCurrentTransformInverse,
-  getRGBA,
-  makePathFromDrawOPS,
-  OutputScale,
-  PixelsPerInch,
-} from "./display_utils.js";
 import {
   getShadingPattern,
   PathType,
@@ -460,12 +462,48 @@ function getAnnotationCanvasName(canvas) {
   return canvas._pdfjsCanvasName ?? null;
 }
 
-function invertHexColor(color) {
-  const r = parseInt(color.slice(1, 3), 16);
-  const g = parseInt(color.slice(3, 5), 16);
-  const b = parseInt(color.slice(5, 7), 16);
-  const shift = 255 - Math.max(r, g, b) - Math.min(r, g, b);
-  return Util.makeHexColor(r + shift, g + shift, b + shift);
+const WCAG_TEXT_CONTRAST = 4.5;
+
+function getRelativeLuminance([r, g, b]) {
+  return (
+    0.2126 * computeLuminance(r / 255) +
+    0.7152 * computeLuminance(g / 255) +
+    0.0722 * computeLuminance(b / 255)
+  );
+}
+
+function getBackgroundLuminance(ctx) {
+  return getRelativeLuminance(ctx.getImageData(0, 0, 1, 1).data);
+}
+
+function invertHslLightness(rgb) {
+  const shift = 255 - Math.max(...rgb) - Math.min(...rgb);
+  return rgb.map(value => value + shift);
+}
+
+function lightenToLuminance(rgb, target) {
+  const luminance = getRelativeLuminance(rgb);
+  if (luminance >= target) {
+    return rgb;
+  }
+  const whiteAmount = (target - luminance) / (1 - luminance);
+  return rgb.map(value => {
+    const linear = computeLuminance(value / 255);
+    const mixed = linear + whiteAmount * (1 - linear);
+    const encoded =
+      mixed <= 0.0031308 ? 12.92 * mixed : 1.055 * mixed ** (1 / 2.4) - 0.055;
+    return Math.ceil(255 * encoded);
+  });
+}
+
+function getDarkPageColor(color, pageLuminance) {
+  const rgb = getRGB(color);
+  const contrastOnWhite = 1.05 / (getRelativeLuminance(rgb) + 0.05);
+  const minContrast = Math.min(contrastOnWhite, WCAG_TEXT_CONTRAST);
+  const minLuminance = Math.min(minContrast * (pageLuminance + 0.05) - 0.05, 1);
+  return Util.makeHexColor(
+    ...lightenToLuminance(invertHslLightness(rgb), minLuminance)
+  );
 }
 
 function resetCtxToDefault(ctx) {
@@ -571,6 +609,8 @@ class CanvasGraphics {
   #invert = false;
 
   #invertColors = false;
+
+  #pageLuminance = 1;
 
   // Knockout group support fields.
   #knockoutGroupLevel = 0;
@@ -714,6 +754,9 @@ class CanvasGraphics {
     this.ctx.fillStyle = background || "#ffffff";
     this.ctx.fillRect(0, 0, width, height);
     this.ctx.fillStyle = savedFillStyle;
+    if (invert) {
+      this.#pageLuminance = getBackgroundLuminance(this.ctx);
+    }
 
     if (transparency) {
       const transparentCanvas = (this.transparentCanvasEntry =
@@ -3275,7 +3318,7 @@ class CanvasGraphics {
   setStrokeRGBColor(opIdx, color) {
     this.dependencyTracker?.recordSimpleData("strokeColor", opIdx);
     if (this.#invertColors) {
-      color = invertHexColor(color);
+      color = getDarkPageColor(color, this.#pageLuminance);
     }
     this.current.strokeColor = color;
     this.ctx.strokeStyle = this.#transferColor(color);
@@ -3291,7 +3334,7 @@ class CanvasGraphics {
   setFillRGBColor(opIdx, color) {
     this.dependencyTracker?.recordSimpleData("fillColor", opIdx);
     if (this.#invertColors) {
-      color = invertHexColor(color);
+      color = getDarkPageColor(color, this.#pageLuminance);
     }
     this.current.fillColor = color;
     this.ctx.fillStyle = this.#transferColor(color);
