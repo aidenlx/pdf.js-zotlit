@@ -3411,6 +3411,19 @@ describe("api", function () {
       expect(data.length).toEqual(basicApiFileLength);
     });
 
+    it("gets one part of the data, with no more bytes than that part", async function () {
+      const data = await pdfDocument.getData();
+      const part = await pdfDocument.getDataRange(1000, 3000);
+      expect(part).toEqual(data.slice(1000, 3000));
+      expect(part.buffer.byteLength).toEqual(2000);
+
+      const last = await pdfDocument.getDataRange(
+        basicApiFileLength - 10,
+        basicApiFileLength + 10
+      );
+      expect(last).toEqual(data.slice(-10));
+    });
+
     it("gets data from PDF document with JPEG image containing EXIF-data (bug 1942064)", async function () {
       const typedArrayPdf = await DefaultFileReaderFactory.fetch({
         path: TEST_PDFS_PATH + "bug1942064.pdf",

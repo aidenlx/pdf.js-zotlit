@@ -1007,6 +1007,17 @@ class PDFDocumentProxy {
   }
 
   /**
+   * One part of the raw data, for a caller that must not hold a second copy of
+   * the whole PDF document.
+   * @param {number} begin - The first byte.
+   * @param {number} end - The byte after the last one.
+   * @returns {Promise<Uint8Array>} A promise that is resolved with the bytes.
+   */
+  getDataRange(begin, end) {
+    return this._transport.getDataRange(begin, end);
+  }
+
+  /**
    * @param {function(Array<object>): Promise<Uint8Array | null>} [printToPDF] -
    *   Firefox-only platform appearance renderer. It receives ordered
    *   `{ data }` entries and returns a PDF with one page per entry, or `null`.
@@ -2917,6 +2928,10 @@ class WorkerTransport {
 
   getData() {
     return this.messageHandler.sendWithPromise("GetData", null);
+  }
+
+  getDataRange(begin, end) {
+    return this.messageHandler.sendWithPromise("GetDataRange", { begin, end });
   }
 
   saveDocument(printToPDF = null) {

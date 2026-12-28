@@ -540,6 +540,16 @@ class WorkerMessageHandler {
       return stream.bytes;
     });
 
+    handler.on("GetDataRange", async function ({ begin, end }) {
+      const bytes = await pdfManager.ensure(
+        pdfManager.pdfDocument.stream,
+        "getByteRange",
+        [begin, end]
+      );
+      // A message clones the whole buffer of a view.
+      return bytes.slice();
+    });
+
     handler.on("GetAnnotations", async function ({ pageIndex, intent }) {
       const page = await pdfManager.getPage(pageIndex);
 
