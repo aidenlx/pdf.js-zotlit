@@ -7349,6 +7349,71 @@ have written that much by now. So, here’s to squashing bugs.`);
       await checkInvert(true);
     });
 
+    it("keeps the inverted colors readable on the page background", async function () {
+      const colors = [
+        [0, 0, 255],
+        [65, 64, 153],
+        [255, 0, 0],
+        [128, 128, 128],
+        [224, 224, 224],
+        [255, 255, 255],
+      ];
+      const contents = colors
+        .map(
+          (color, i) =>
+            `${color.map(c => c / 255).join(" ")} rg ${20 * i} 0 20 20 re f`
+        )
+        .join(" ");
+      const loadingTask = getDocument({
+        data: assemblePdf([
+          "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+          "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+          "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 40] " +
+            "/Contents 4 0 R >>\nendobj\n",
+          `4 0 obj\n<< /Length ${contents.length} >>\n` +
+            `stream\n${contents}\nendstream\nendobj\n`,
+        ]),
+      });
+      const pdfDoc = await loadingTask.promise;
+      const pdfPage = await pdfDoc.getPage(1);
+      const viewport = pdfPage.getViewport({ scale: 1 });
+      const { width, height } = viewport;
+      const { canvasFactory } = pdfDoc;
+
+      const luminance = rgb =>
+        rgb
+          .map(c => c / 255)
+          .map(c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+          .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+
+      for (const background of ["#1c1c1c", "hsl(0, 0%, 25%)"]) {
+        const canvasAndCtx = canvasFactory.create(width, height);
+        await pdfPage.render({
+          canvas: canvasAndCtx.canvas,
+          viewport,
+          invert: true,
+          background,
+        }).promise;
+        const pixel = (x, y) =>
+          Array.from(canvasAndCtx.context.getImageData(x, y, 1, 1).data).slice(
+            0,
+            3
+          );
+        const pageLuminance = luminance(pixel(5, 5));
+        colors.forEach((color, i) => {
+          const onWhite = 1.05 / (luminance(color) + 0.05);
+          const onPage =
+            (luminance(pixel(20 * i + 10, 30)) + 0.05) / (pageLuminance + 0.05);
+          expect(onPage)
+            .withContext(`rgb(${color}) on ${background}`)
+            .toBeGreaterThanOrEqual(Math.min(onWhite, 4.5));
+        });
+        canvasFactory.destroy(canvasAndCtx);
+      }
+
+      await loadingTask.destroy();
+    });
+
     it("creates the canvas context with the same options on both paths", async function () {
       if (isNodeJS) {
         pending("Worker rendering is not supported in Node.js.");
