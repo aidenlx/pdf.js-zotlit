@@ -3924,13 +3924,15 @@ class PartialEvaluator {
           case OPS.eoFillStroke:
           case OPS.closeFillStroke:
           case OPS.closeEOFillStroke:
-          case OPS.endPath:
-            if (pendingClip) {
+          case OPS.endPath: {
+            const isEmptyPath = pathBox[0] === Infinity;
+            if (pendingClip && !isEmptyPath) {
               textState.clip(pathBox);
-              pendingClip = false;
             }
+            pendingClip = false;
             pathBox = BBOX_INIT.slice();
             break;
+          }
           case OPS.restore:
             if (
               splitAsPdfjs53 &&

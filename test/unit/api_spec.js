@@ -5879,6 +5879,14 @@ have written that much by now. So, here’s to squashing bugs.`);
           expect(clipped).toEqual("");
         });
 
+        it("does not clip with an empty path", async function () {
+          const clipped = await getClipped(
+            `0 0 100 200 re W n W n ${show("A", 10, 10)}${show("B", 110, 10)}`
+          );
+
+          expect(clipped).toEqual("B");
+        });
+
         it("marks the chars outside the box of a Form XObject", async function () {
           const clipped = await getClipped(
             `q 0.5 0 0 0.5 0 0 cm /Fm0 Do Q ${show("C", 150, 10)}`,
