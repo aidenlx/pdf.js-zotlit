@@ -51,20 +51,25 @@ class MockLinkService extends SimpleLinkService {
 
 const pdfObject = (num, dict) => `${num} 0 obj\n<< ${dict} >>\nendobj\n`;
 
-function buildPdf(content) {
+function buildPdf(...contents) {
+  const kids = contents.map((_, i) => `${4 + 2 * i} 0 R`).join(" ");
+  const pages = contents.map(
+    (content, i) =>
+      pdfObject(
+        4 + 2 * i,
+        "/Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] " +
+          `/Contents ${5 + 2 * i} 0 R /Resources << /Font << /F1 3 0 R >> >>`
+      ) +
+      `${5 + 2 * i} 0 obj\n<< /Length ${content.length} >>\n` +
+      `stream\n${content}\nendstream\nendobj\n`
+  );
   return (
     "%PDF-1.7\n" +
     pdfObject(1, "/Type /Catalog /Pages 2 0 R") +
-    pdfObject(2, "/Type /Pages /Kids [3 0 R] /Count 1") +
-    pdfObject(
-      3,
-      "/Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R " +
-        "/Resources << /Font << /F1 4 0 R >> >>"
-    ) +
-    pdfObject(4, "/Type /Font /Subtype /Type1 /BaseFont /Helvetica") +
-    `5 0 obj\n<< /Length ${content.length} >>\n` +
-    `stream\n${content}\nendstream\nendobj\n` +
-    "trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n"
+    pdfObject(2, `/Type /Pages /Kids [${kids}] /Count ${contents.length}`) +
+    pdfObject(3, "/Type /Font /Subtype /Type1 /BaseFont /Helvetica") +
+    pages.join("") +
+    `trailer\n<< /Size ${4 + 2 * contents.length} /Root 1 0 R >>\n%%EOF\n`
   );
 }
 
@@ -1434,7 +1439,10 @@ describe("pdf_find_controller", function () {
   it("performs a search where the end of a page divides a word of the result", async function () {
     const { eventBus, loadingTask, pdfFindController } =
       await initPdfFindController(null, true, undefined, {
-        getFurniture: pages => pages.map(async () => new Set()),
+        getPageEnds: pages =>
+          pages
+            .slice(1)
+            .map(async () => [{ before: new Set(), after: new Set() }]),
       });
 
     await testSearch({
@@ -1467,8 +1475,13 @@ describe("pdf_find_controller", function () {
   it("performs a search where a page number divides the result", async function () {
     const { eventBus, loadingTask, pdfFindController } =
       await initPdfFindController(null, true, undefined, {
-        getFurniture: pages =>
-          pages.map(async page => new Set([(await page).items.length - 1])),
+        getPageEnds: pages =>
+          pages.slice(1).map(async (_, i) => [
+            {
+              before: new Set([(await pages[i]).items.length - 1]),
+              after: new Set(),
+            },
+          ]),
       });
 
     await testSearch({
@@ -1483,6 +1496,49 @@ describe("pdf_find_controller", function () {
         matchIndex: 0,
       },
     });
+
+    pdfFindController.setDocument(null);
+    await loadingTask.destroy();
+  });
+
+  it("performs a search where a footnote divides the result and has results too", async function () {
+    const { eventBus, loadingTask, pdfFindController } =
+      await initPdfFindController(
+        {
+          data: buildPdf(
+            "BT /F1 10 Tf 20 150 Td (The boats wait) Tj ET " +
+              "BT /F1 6 Tf 20 20 Td (They wait here, others wait) Tj ET",
+            "BT /F1 10 Tf 20 150 Td (here all day.) Tj ET"
+          ),
+        },
+        true,
+        undefined,
+        {
+          getPageEnds: pages =>
+            pages.slice(1).map(async () => [
+              { before: new Set([2]), after: new Set() },
+              { before: new Set(), after: new Set() },
+            ]),
+        }
+      );
+
+    await testSearch({
+      eventBus,
+      pdfFindController,
+      state: {
+        query: "wait here",
+      },
+      matchesPerPage: [2, 0],
+      selectedMatch: {
+        pageIndex: 0,
+        matchIndex: 0,
+      },
+      pageMatches: [["The boats ".length, "The boats waitThey ".length]],
+      pageMatchesLength: [["wait".length, "wait here".length]],
+    });
+    expect(pdfFindController.getMatchParts(1)).toEqual([
+      { start: 0, length: "here".length, isSelected: true },
+    ]);
 
     pdfFindController.setDocument(null);
     await loadingTask.destroy();

@@ -401,11 +401,11 @@ function getOriginalIndex(diffs, pos, len) {
 
 const MIN_SEAM_LENGTH = 500;
 
-function getRunningText({ items }, furniture, pageIdx) {
+function getRunningText({ items }, leftOut, pageIdx) {
   const parts = [];
   let start = 0;
   for (const [i, { str, hasEOL }] of items.entries()) {
-    if (!furniture.has(i)) {
+    if (!leftOut.has(i)) {
       parts.push({ pageIdx, start, length: str.length, str, hasEOL });
     }
     start += str.length;
@@ -481,11 +481,19 @@ function getRangesOnPages(parts, start, end) {
  */
 
 /**
- * Gives for each page the indices of the text items that are not in the running
- * text, such as page numbers.
- * @callback GetFurniture
+ * One way to read the text over a page end: the indices of the text items that
+ * it leaves out on the page and on the next one, such as page numbers.
+ * @typedef {object} PageEndReading
+ * @property {Set<number>} before
+ * @property {Set<number>} after
+ */
+
+/**
+ * Gives for the end of each page but the last one the ways to read the text
+ * over it. The matches come from the first one that has a match.
+ * @callback GetPageEnds
  * @param {Array<Promise<FindPage>>} pages
- * @returns {Array<Promise<Set<number>>>}
+ * @returns {Array<Promise<Array<PageEndReading>>>}
  */
 
 /**
@@ -502,8 +510,8 @@ function getRangesOnPages(parts, start, end) {
  * @property {(text: string) => string} [foldText] - Gives all variants of a
  *   character the same character, in the query and in the text of the pages.
  *   The length of the text must stay.
- * @property {GetFurniture} [getFurniture] - With this option a match can start
- *   on one page and end on the next one.
+ * @property {GetPageEnds} [getPageEnds] - With this option a match can start on
+ *   one page and end on the next one.
  */
 
 /**
@@ -524,7 +532,7 @@ class PDFFindController {
 
   #foldText = null;
 
-  #getFurniture = null;
+  #getPageEnds = null;
 
   /**
    * @param {PDFFindControllerOptions} options
@@ -535,14 +543,14 @@ class PDFFindController {
     delay = 250,
     updateMatchesCountOnProgress = true,
     foldText = text => text,
-    getFurniture = null,
+    getPageEnds = null,
   }) {
     this._linkService = linkService;
     this._eventBus = eventBus;
     this.#updateMatchesCountOnProgress = updateMatchesCountOnProgress;
     this.#delay = delay;
     this.#foldText = foldText;
-    this.#getFurniture = getFurniture;
+    this.#getPageEnds = getPageEnds;
 
     /**
      * Callback used to check if a `pageNumber` is currently visible.
@@ -951,28 +959,39 @@ class PDFFindController {
   }
 
   #calculateMatchOverPageEnd(query, pageIndex) {
-    const seam = this._pageSeams[pageIndex];
-    if (!seam) {
-      return;
-    }
-    const { content, diffs, hasDiacritics, parts, pageEnd } = seam;
     const matches = this._pageMatches[pageIndex];
-    this.match(query, content, pageIndex, hasDiacritics)?.forEach(
-      ({ index, length }) => {
-        const [start, matchLen] = getOriginalIndex(diffs, index, length);
-        const end = start + matchLen;
-        if (start >= pageEnd || end <= pageEnd) {
-          return;
-        }
-        const [first, ...rests] = getRangesOnPages(parts, start, end);
-        const match = { pageIdx: pageIndex, matchIdx: matches.length };
-        matches.push(first.start);
-        this._pageMatchesLength[pageIndex].push(first.length);
+    for (const seam of this._pageSeams[pageIndex] || []) {
+      const ranges = this.#matchSeam(query, pageIndex, seam);
+      for (const [first, ...rests] of ranges) {
+        // A footnote that the match goes past can have a match too.
+        const next = matches.findIndex(start => start > first.start);
+        const matchIdx = next === -1 ? matches.length : next;
+        matches.splice(matchIdx, 0, first.start);
+        this._pageMatchesLength[pageIndex].splice(matchIdx, 0, first.length);
+        const match = { pageIdx: pageIndex, matchIdx };
         for (const rest of rests) {
           (this._pageMatchRests[rest.pageIdx] ||= []).push({ ...rest, match });
         }
       }
+      if (ranges.length > 0) {
+        return;
+      }
+    }
+  }
+
+  #matchSeam(query, pageIndex, seam) {
+    const { content, diffs, hasDiacritics, parts, pageEnd } = seam;
+    const ranges = [];
+    this.match(query, content, pageIndex, hasDiacritics)?.forEach(
+      ({ index, length }) => {
+        const [start, matchLen] = getOriginalIndex(diffs, index, length);
+        const end = start + matchLen;
+        if (start < pageEnd && end > pageEnd) {
+          ranges.push(getRangesOnPages(parts, start, end));
+        }
+      }
     );
+    return ranges;
   }
 
   /**
@@ -1099,27 +1118,32 @@ class PDFFindController {
         resolve();
       });
     }
-    if (this.#getFurniture) {
+    if (this.#getPageEnds) {
       this.#extractSeams(findPages);
     }
   }
 
   #extractSeams(findPages) {
     const pageSeams = this._pageSeams;
-    const furniture = this.#getFurniture(findPages);
-    const texts = findPages.map(async (findPage, i) =>
-      getRunningText(await findPage, await furniture[i], i)
-    );
-    for (let i = 0, ii = texts.length - 1; i < ii; i++) {
-      this._seamPromises[i] = Promise.all([texts[i], texts[i + 1]]).then(
-        ([textBefore, textAfter]) => {
-          const seam = getSeam(textBefore, textAfter);
-          if (seam) {
+    for (const [i, pageEnd] of this.#getPageEnds(findPages).entries()) {
+      this._seamPromises[i] = Promise.all([
+        findPages[i],
+        findPages[i + 1],
+        pageEnd,
+      ]).then(([page, nextPage, readings]) => {
+        pageSeams[i] = readings
+          .map(({ before, after }) =>
+            getSeam(
+              getRunningText(page, before, i),
+              getRunningText(nextPage, after, i + 1)
+            )
+          )
+          .filter(seam => seam !== null)
+          .map(seam => {
             const [content, diffs, hasDiacritics] = this.#normalize(seam.text);
-            pageSeams[i] = { ...seam, content, diffs, hasDiacritics };
-          }
-        }
-      );
+            return { ...seam, content, diffs, hasDiacritics };
+          });
+      });
     }
   }
 
