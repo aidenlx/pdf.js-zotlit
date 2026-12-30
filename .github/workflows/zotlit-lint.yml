@@ -1,0 +1,29 @@
+name: ZotLit workflow lint
+on:
+  push:
+    branches: ["zotlit/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arbitre:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          mise_toml: |
+            [tools]
+            arbitre = "3.2.0"
+            shellcheck = "0.12.0"
+      # The other workflows are of upstream and follow its rules.
+      - run: arbitre --format github --shellcheck=shellcheck .github/workflows/zotlit-*.yml
