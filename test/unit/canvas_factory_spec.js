@@ -13,8 +13,8 @@
  * limitations under the License.
  */
 
+import { FeatureTest, isNodeJS } from "../../src/shared/util.js";
 import { DOMCanvasFactory } from "../../src/display/dom_canvas_factory.js";
-import { isNodeJS } from "../../src/shared/util.js";
 
 describe("canvas_factory", function () {
   describe("DOMCanvasFactory", function () {
@@ -50,6 +50,40 @@ describe("canvas_factory", function () {
       expect(context).toBeInstanceOf(CanvasRenderingContext2D);
       expect(canvas.width).toBe(20);
       expect(canvas.height).toBe(40);
+    });
+
+    it("should keep only the page canvas in GPU memory without a canvas filter", function () {
+      const ownerDocument = {
+        createElement: () => ({ getContext: (_type, options) => options }),
+      };
+      const willReadFrequently = enableHWA => {
+        const factory = new DOMCanvasFactory({ ownerDocument, enableHWA });
+        return {
+          temporary: factory.create(20, 40).context.willReadFrequently,
+          page: factory.getNoAlphaContext(ownerDocument.createElement("canvas"))
+            .willReadFrequently,
+        };
+      };
+      const name = "isCanvasFilterSupported";
+      const original = Object.getOwnPropertyDescriptor(FeatureTest, name);
+      try {
+        for (const value of [true, false]) {
+          Object.defineProperty(FeatureTest, name, {
+            value,
+            configurable: true,
+          });
+          expect(willReadFrequently(true)).toEqual({
+            temporary: !value,
+            page: false,
+          });
+          expect(willReadFrequently(false)).toEqual({
+            temporary: true,
+            page: true,
+          });
+        }
+      } finally {
+        Object.defineProperty(FeatureTest, name, original);
+      }
     });
 
     it("`reset` should throw an error if no canvas is provided", function () {
