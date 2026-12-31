@@ -13,7 +13,7 @@
  * limitations under the License.
  */
 
-import { unreachable } from "../shared/util.js";
+import { FeatureTest, unreachable } from "../shared/util.js";
 
 class BaseCanvasFactory {
   #enableHWA = false;
@@ -36,7 +36,10 @@ class BaseCanvasFactory {
     return {
       canvas,
       context: canvas.getContext("2d", {
-        willReadFrequently: !this.#enableHWA,
+        // Without a canvas filter, a soft mask or a knockout group is made from
+        // the pixels of these canvases, and they are slow to read from the GPU.
+        willReadFrequently:
+          !this.#enableHWA || !FeatureTest.isCanvasFilterSupported,
       }),
     };
   }
