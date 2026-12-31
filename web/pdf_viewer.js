@@ -1695,6 +1695,17 @@ class PDFViewer {
       : 1;
   }
 
+  // A host pads the container where its own bars cover the pages.
+  get #pageRoom() {
+    const { clientWidth, clientHeight } = this.container;
+    const { paddingLeft, paddingRight, paddingTop, paddingBottom } =
+      getComputedStyle(this.container);
+    return {
+      width: clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight),
+      height: clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom),
+    };
+  }
+
   #setScale(value, options) {
     let scale = parseFloat(value);
 
@@ -1726,13 +1737,12 @@ class PDFViewer {
       } else if (this._scrollMode === ScrollMode.HORIZONTAL) {
         [hPadding, vPadding] = [vPadding, hPadding]; // Swap the padding values.
       }
+      const { width: roomWidth, height: roomHeight } = this.#pageRoom;
       const pageWidthScale =
-        (((this.container.clientWidth - hPadding) / currentPage.width) *
-          currentPage.scale) /
+        (((roomWidth - hPadding) / currentPage.width) * currentPage.scale) /
         this.#pageWidthScaleFactor;
       const pageHeightScale =
-        ((this.container.clientHeight - vPadding) / currentPage.height) *
-        currentPage.scale;
+        ((roomHeight - vPadding) / currentPage.height) * currentPage.scale;
       switch (value) {
         case "page-actual":
           scale = 1;
@@ -1898,14 +1908,11 @@ class PDFViewer {
         ) {
           hPadding = vPadding = 0;
         }
+        const { width: roomWidth, height: roomHeight } = this.#pageRoom;
         widthScale =
-          (this.container.clientWidth - hPadding) /
-          width /
-          PixelsPerInch.PDF_TO_CSS_UNITS;
+          (roomWidth - hPadding) / width / PixelsPerInch.PDF_TO_CSS_UNITS;
         heightScale =
-          (this.container.clientHeight - vPadding) /
-          height /
-          PixelsPerInch.PDF_TO_CSS_UNITS;
+          (roomHeight - vPadding) / height / PixelsPerInch.PDF_TO_CSS_UNITS;
         scale = Math.min(Math.abs(widthScale), Math.abs(heightScale));
         break;
       default:
