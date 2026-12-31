@@ -24,6 +24,15 @@ class PixelsPerInch {
   static PDF_TO_CSS_UNITS = this.CSS / this.PDF;
 }
 
+/** The page is painted, but without the images of `errors`. */
+class MissingImagesException extends BaseException {
+  constructor(errors) {
+    const keys = errors.map(({ imageKey }) => imageKey).join(", ");
+    super(`Unable to decode images: ${keys}`, "MissingImagesException");
+    this.errors = errors;
+  }
+}
+
 class RenderingCancelledException extends BaseException {
   constructor(msg, extraDelay = 0) {
     super(msg, "RenderingCancelledException");
@@ -403,6 +412,7 @@ export {
   getRGB,
   getRGBA,
   makePathFromDrawOPS,
+  MissingImagesException,
   OutputScale,
   PixelsPerInch,
   RenderingCancelledException,

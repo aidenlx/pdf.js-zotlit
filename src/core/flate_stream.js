@@ -201,7 +201,50 @@ class FlateStream extends DecodeStream {
     }
     // Restart the JS decoder with the captured input. A filter chain may have
     // already partially decoded this stream.
+    this.#restartInJS(compressed);
+    return null;
+  }
 
+  get isAsync() {
+    return this.#isAsync;
+  }
+
+  /**
+   * After an error, the JS decoder can read what is readable, from the first
+   * byte.
+   */
+  async *inflateInSteps(step) {
+    this.stream.reset();
+    const bytes =
+      (this.stream.isAsync && (await this.stream.asyncGetBytes())) ||
+      this.stream.getBytes();
+    const { readable, writable } = new DecompressionStream("deflate");
+    const writer = writable.getWriter();
+    const reader = readable.getReader();
+    const written = (async () => {
+      for (let at = 0; at < bytes.length; at += step) {
+        await writer.write(bytes.subarray(at, at + step));
+      }
+      await writer.close();
+    })().catch(() => {});
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+          break;
+        }
+        yield value;
+      }
+    } catch (ex) {
+      this.#restartInJS(bytes);
+      throw ex;
+    } finally {
+      reader.cancel().catch(() => {});
+      await written;
+    }
+  }
+
+  #restartInJS(compressed) {
     this.#isAsync = false;
     this.stream = new Stream(
       compressed,
@@ -214,11 +257,6 @@ class FlateStream extends DecodeStream {
     this.codeBuf = 0;
     this.codeSize = 0;
     this.reset();
-    return null;
-  }
-
-  get isAsync() {
-    return this.#isAsync;
   }
 
   getBits(bits) {

@@ -40,6 +40,7 @@ import {
   FontFlags,
   normalizeFontName,
 } from "./fonts_utils.js";
+import { decodeReducedImage, getLargeImage } from "./image_tiles.js";
 import { ErrorFont, Font } from "./fonts.js";
 import {
   fetchBinaryData,
@@ -99,6 +100,7 @@ const DefaultPartialEvaluatorOptions = Object.freeze({
   isOffscreenCanvasSupported: false,
   isImageDecoderSupported: false,
   canvasMaxAreaInBytes: -1,
+  imageReduction: null,
   fontExtraProperties: false,
   useSystemFonts: true,
   useWasm: true,
@@ -252,6 +254,7 @@ class PartialEvaluator {
     this.systemFontCache = systemFontCache;
     this.options = options || DefaultPartialEvaluatorOptions;
     this.type3FontRefs = null;
+    this._canPauseForImages = true;
 
     this._regionalImageCache = new RegionalImageCache();
     this._fetchBuiltInCMapBound = this.fetchBuiltInCMap.bind(this);
@@ -280,6 +283,19 @@ class PartialEvaluator {
       this.options,
       newOptions
     );
+    return newEvaluator;
+  }
+
+  /**
+   * The operators of a tiling pattern or a Type3 glyph are executed without a
+   * pause, hence they cannot wait for the tiles of an image.
+   */
+  _cloneWithoutPauses(newOptions = null) {
+    const newEvaluator = this.clone(newOptions);
+    if (this.options.imageReduction) {
+      newEvaluator._canPauseForImages = false;
+      newEvaluator._regionalImageCache = new RegionalImageCache();
+    }
     return newEvaluator;
   }
 
@@ -648,6 +664,24 @@ class PartialEvaluator {
       );
     }
 
+    if (
+      this.options.imageReduction &&
+      // A glyph is compiled into a path, from the bits of its mask.
+      !(this.parsingType3Font && dict.get("IM", "ImageMask")) &&
+      (await this._tryAddLargeImage({
+        resources,
+        image,
+        isInline,
+        operatorList,
+        optionalContent,
+        cacheKey,
+        localImageCache,
+        localColorSpaceCache,
+      }))
+    ) {
+      return;
+    }
+
     const imageMask = dict.get("IM", "ImageMask") || false;
     let imgData, fn, args;
     if (imageMask) {
@@ -912,7 +946,79 @@ class PartialEvaluator {
     }
   }
 
-  #createTransferMap(fn) {
+  async _tryAddLargeImage({
+    resources,
+    image,
+    isInline,
+    operatorList,
+    optionalContent,
+    cacheKey,
+    localImageCache,
+    localColorSpaceCache,
+  }) {
+    const { dict } = image;
+    const imageRef = dict.objId;
+    const isMask = !!dict.get("IM", "ImageMask");
+    const inTiles = this._canPauseForImages && !!imageRef;
+    const params = {
+      xref: this.xref,
+      res: resources,
+      image,
+      isInline,
+      pdfFunctionFactory: this._pdfFunctionFactory,
+      globalColorSpaceCache: this.globalColorSpaceCache,
+      localColorSpaceCache,
+    };
+    const large = await getLargeImage(
+      params,
+      this.options.imageReduction,
+      inTiles
+    );
+    if (!large) {
+      return false;
+    }
+    const { width, height, interpolate } = large;
+
+    let objId = `${isMask ? "mask" : "img"}_${this.idFactory.createObjId()}`;
+    if (this.parsingType3Font) {
+      objId = `${this.idFactory.getDocId()}_type3_${objId}`;
+    }
+    operatorList.addDependency(objId);
+
+    const hasMask = !isMask && (dict.has("SMask") || dict.has("Mask"));
+    const fn = isMask ? OPS.paintImageMaskXObject : OPS.paintImageXObject;
+    const args = isMask
+      ? [{ data: objId, width, height, interpolate, count: 1 }]
+      : [objId, dict.get("W", "Width"), dict.get("H", "Height")];
+    operatorList.addImageOps(fn, args, optionalContent, hasMask);
+
+    if (inTiles) {
+      this.handler.send("obj", [
+        objId,
+        this.pageProxyId,
+        "Image",
+        { reduced: true, imageKey: imageRef, width, height, interpolate },
+      ]);
+    } else {
+      decodeReducedImage(params, large, this.options)
+        .catch(reason => {
+          warn(`Unable to decode image "${objId}": "${reason}".`);
+          return null;
+        })
+        .then(imgData => this._sendImgData(objId, imgData));
+    }
+
+    if (cacheKey) {
+      const cacheData = { objId, fn, args, optionalContent, hasMask };
+      localImageCache.set(cacheKey, imageRef, cacheData);
+      if (imageRef) {
+        this._regionalImageCache.set(/* name = */ null, imageRef, cacheData);
+      }
+    }
+    return true;
+  }
+
+  _createTransferMap(fn) {
     const transferFn = this._pdfFunctionFactory.create(fn),
       tmp = new Float32Array(1);
     return Uint8Array.from({ length: 256 }, (_, i) => {
@@ -941,7 +1047,7 @@ class PartialEvaluator {
     // we will build a map of integer values in range 0..255 to be fast.
     const transferObj = smask.get("TR");
     if (isPDFFunction(transferObj)) {
-      smaskOptions.transferMap = this.#createTransferMap(transferObj);
+      smaskOptions.transferMap = this._createTransferMap(transferObj);
     }
 
     return this.buildFormXObject(
@@ -981,7 +1087,7 @@ class PartialEvaluator {
       } else if (!isPDFFunction(transferObj)) {
         return null; // Not a valid transfer function object.
       }
-      transferMaps.push(this.#createTransferMap(transferObj));
+      transferMaps.push(this._createTransferMap(transferObj));
       numEffectfulFns++;
     }
 
@@ -1013,14 +1119,14 @@ class PartialEvaluator {
       xref: this.xref,
       dictArray: [patternDict.get("Resources"), resources],
     });
-
-    return this.getOperatorList({
-      stream: pattern,
-      task,
-      resources: patternResources,
-      operatorList: tilingOpList,
-      prevRefs: seenRefs,
-    })
+    return this._cloneWithoutPauses()
+      .getOperatorList({
+        stream: pattern,
+        task,
+        resources: patternResources,
+        operatorList: tilingOpList,
+        prevRefs: seenRefs,
+      })
       .then(function () {
         const operatorListIR = tilingOpList.getIR();
         const { needsIsolation } = tilingOpList;
@@ -5269,7 +5375,9 @@ class TranslatedFont {
     // When parsing Type3 glyphs, always ignore them if there are errors.
     // Compared to the parsing of e.g. an entire page, it doesn't really
     // make sense to only be able to render a Type3 glyph partially.
-    const type3Evaluator = evaluator.clone({ ignoreErrors: false });
+    const type3Evaluator = evaluator._cloneWithoutPauses({
+      ignoreErrors: false,
+    });
     // Prevent circular references in Type3 fonts.
     const type3FontRefs = new RefSet(evaluator.type3FontRefs);
     if (dict.objId) {

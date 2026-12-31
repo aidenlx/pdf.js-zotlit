@@ -53,6 +53,8 @@ import {
   PathType,
   TilingPattern,
 } from "./pattern_helper.js";
+import { getPixelTransform } from "./image_tiles.js";
+import { getReductionFactor } from "../shared/image_tiles.js";
 import { MathClamp } from "../shared/math_clamp.js";
 
 // <canvas> contexts store most of the state we need natively.
@@ -400,6 +402,11 @@ function putBinaryImageMask(ctx, imgData) {
     ctx.drawImage(imgData.bitmap, 0, 0);
     return;
   }
+  const hasPartialCoverage = imgData.kind === ImageKind.RGBA_32BPP;
+  if (hasPartialCoverage) {
+    putBinaryImageData(ctx, imgData);
+    return;
+  }
 
   // Slow path: OffscreenCanvas isn't available in the worker.
   const { width, height } = imgData;
@@ -576,6 +583,54 @@ class TransferMapsFallback {
   }
 }
 
+function snapAxisAlignedToPixels([a, b, c, d, e, f], { width, height }) {
+  const x = Math.round(e),
+    y = Math.round(f);
+  const snap = (scale, size, offset) =>
+    (Math.round(scale * size + offset) - Math.round(offset) ||
+      Math.sign(scale)) / size;
+  if (b === 0 && c === 0) {
+    return [snap(a, width, e), 0, 0, snap(d, height, f), x, y];
+  }
+  return a === 0 && d === 0
+    ? [0, snap(b, width, f), snap(c, height, e), 0, x, y]
+    : null;
+}
+
+function clipToWholePixels(ctx, boxes, transform) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.beginPath();
+  for (const box of boxes) {
+    const bounds = F32_BBOX_INIT.slice();
+    Util.axialAlignedBoundingBox(box, transform, bounds);
+    const [x0, y0, x1, y1] = bounds.map(Math.round);
+    ctx.rect(x0, y0, x1 - x0, y1 - y0);
+  }
+  ctx.clip();
+}
+
+function getBoxPixels([x0, y0, x1, y1], scale) {
+  return (
+    (Math.ceil(x1 / scale) - Math.floor(x0 / scale)) *
+    (Math.ceil(y1 / scale) - Math.floor(y0 / scale))
+  );
+}
+
+function drawTile(ctx, img, { power, boxes, rect }, transform) {
+  const scale = 2 ** power;
+  ctx.save();
+  clipToWholePixels(ctx, boxes, transform);
+  ctx.setTransform(...transform);
+  ctx.drawImage(
+    img,
+    rect.x * scale,
+    rect.y * scale,
+    rect.width * scale,
+    rect.height * scale
+  );
+  ctx.restore();
+}
+
 function getImageSmoothingEnabled(transform, interpolate, pixelRatio) {
   // In section 8.9.5.3 of the PDF spec, it's mentioned that the interpolate
   // flag should be used when the image is upscaled.
@@ -591,6 +646,24 @@ function getImageSmoothingEnabled(transform, interpolate, pixelRatio) {
   const actualScale = Math.fround(pixelRatio * PixelsPerInch.PDF_TO_CSS_UNITS);
   // `XY` is a Float32Array.
   return XY[0] <= actualScale && XY[1] <= actualScale;
+}
+
+function disableContextFilter(ctx) {
+  const { filter } = ctx;
+  if (filter !== "none" && filter !== "") {
+    ctx.filter = "none";
+  }
+}
+
+function getRepeats(data, scales, positions) {
+  const images = [];
+  for (let i = 0, ii = positions.length; i < ii; i += 2) {
+    images.push({
+      data,
+      transform: [...scales, positions[i], positions[i + 1]],
+    });
+  }
+  return images;
 }
 
 const LINE_CAP_STYLES = ["butt", "round", "square"];
@@ -652,6 +725,9 @@ class CanvasGraphics {
   // non-KO subgroup inside a KO parent), `savedKnockoutLevel` (level to
   // restore on exit), pixel offsets, and pooled scratch entries.
   #groupStackMeta = [];
+
+  /** @type {ImageTileDraw | null} */
+  #imageTiles = null;
 
   constructor(
     canvasCtx,
@@ -741,7 +817,10 @@ class CanvasGraphics {
     transparency = false,
     background = null,
     invert = false,
+    imageTiles = null,
   }) {
+    this.#imageTiles = imageTiles;
+
     // For pdfs that use blend modes we have to clear the canvas else certain
     // blend modes can look wrong since we'd be blending with a white
     // backdrop. The problem with a transparent backdrop though is we then
@@ -842,6 +921,9 @@ class CanvasGraphics {
           fnArgs = argsArray[i] ?? null;
 
           if (fnId !== OPS.dependency) {
+            if (!this.#areImageTilesReady(i, fnId, fnArgs, continueCallback)) {
+              return i;
+            }
             if (fnArgs === null) {
               this[fnId](i);
             } else {
@@ -887,6 +969,286 @@ class CanvasGraphics {
     }
   }
 
+  #areImageTilesReady(opIdx, fnId, fnArgs, continueCallback) {
+    if (!this.#imageTiles || !this.contentVisible || !continueCallback) {
+      return true;
+    }
+    let images;
+    switch (fnId) {
+      case OPS.paintImageXObject:
+        images = [{ data: fnArgs[0], transform: null }];
+        break;
+      case OPS.paintImageMaskXObject:
+        images = [{ data: fnArgs[0].data, transform: null }];
+        break;
+      case OPS.paintImageXObjectRepeat: {
+        const [data, scaleX, scaleY, positions] = fnArgs;
+        images = getRepeats(data, [scaleX, 0, 0, scaleY], positions);
+        break;
+      }
+      case OPS.paintImageMaskXObjectRepeat: {
+        const [{ data }, scaleX, skewX = 0, skewY = 0, scaleY, positions] =
+          fnArgs;
+        images = getRepeats(data, [scaleX, skewX, skewY, scaleY], positions);
+        break;
+      }
+      case OPS.paintImageMaskXObjectGroup:
+        images = fnArgs[0];
+        break;
+      default:
+        return true;
+    }
+
+    const currentTransform = getCurrentTransform(this.ctx);
+    const uses = [];
+    for (const { data, transform } of images) {
+      const image =
+        typeof data === "string" && this.objs.has(data)
+          ? this.objs.get(data)
+          : null;
+      if (image?.reduced) {
+        uses.push({
+          image,
+          transform: transform
+            ? Util.transform(currentTransform, transform)
+            : currentTransform,
+        });
+      }
+    }
+    if (uses.length === 0) {
+      return true;
+    }
+
+    let offsetX = 0,
+      offsetY = 0;
+    for (const meta of this.#groupStackMeta) {
+      offsetX += meta?.offsetX ?? 0;
+      offsetY += meta?.offsetY ?? 0;
+    }
+    return this.#imageTiles.prepare(
+      opIdx,
+      { clip: this.current.clipBox, offsetX, offsetY },
+      uses,
+      continueCallback
+    );
+  }
+
+  #paintLargeImages(opIdx, isMask) {
+    const started = this.#beginKnockoutElement(this.current.fillAlpha);
+    const ctx = this.ctx;
+    this.dependencyTracker
+      ?.resetBBox(opIdx)
+      .recordDependencies(
+        opIdx,
+        isMask ? Dependencies.transformAndFill : Dependencies.imageXObject
+      );
+    ctx.save();
+    if (!isMask) {
+      disableContextFilter(ctx);
+    }
+    for (const use of this.#imageTiles?.getUses(opIdx) ?? []) {
+      this.#paintLargeImage(opIdx, use, isMask);
+    }
+    ctx.restore();
+    this.compose();
+    this.dependencyTracker?.recordOperation(opIdx);
+    this.#endKnockoutElement(started);
+  }
+
+  #paintLargeImage(opIdx, use, isMask) {
+    const { image, transform, tiles } = use;
+    const ctx = this.ctx;
+    const { width, height } = image;
+    ctx.save();
+    ctx.setTransform(...transform);
+    if (this.dependencyTracker) {
+      this.dependencyTracker.recordBBox(opIdx, ctx, 0, 1, 0, 1);
+      if (!isMask) {
+        ctx.scale(1 / width, -1 / height);
+        this.imagesTracker?.record(
+          ctx,
+          width,
+          height,
+          this.dependencyTracker.clipBox
+        );
+      }
+    }
+
+    const pixelTransform = getPixelTransform(transform, image);
+    const [a, b, c, d] = pixelTransform;
+    const scaleX = Math.hypot(a, b),
+      scaleY = Math.hypot(c, d);
+    const snapped = snapAxisAlignedToPixels(pixelTransform, image);
+    ctx.imageSmoothingEnabled =
+      tiles.some(tile => getReductionFactor(tile) > 1) ||
+      getImageSmoothingEnabled(
+        pixelTransform,
+        image.interpolate,
+        this.pixelRatio
+      );
+    const finestScale =
+      Math.min(scaleX, scaleY) * Math.min(...tiles.map(getReductionFactor));
+    // Below that, `drawImage` would lose pixels, see `_scaleImage`.
+    if (snapped && finestScale >= 0.5) {
+      for (const tile of tiles) {
+        const { img, canvasEntry } = this.#getTileCanvas(tile, isMask);
+        if (isMask) {
+          const { power, rect, imgData } = tile;
+          const scale = 2 ** power;
+          this.#tintMask(
+            opIdx,
+            canvasEntry.context,
+            Util.transform(snapped, [
+              (rect.width * scale) / imgData.width,
+              0,
+              0,
+              (rect.height * scale) / imgData.height,
+              rect.x * scale,
+              rect.y * scale,
+            ])
+          );
+        }
+        drawTile(ctx, img, tile, snapped);
+        if (canvasEntry) {
+          this.canvasFactory.destroy(canvasEntry);
+        }
+      }
+    } else if (tiles.length > 0) {
+      this.#paintJoinedTiles(opIdx, use, snapped ?? pixelTransform, isMask);
+    }
+    ctx.restore();
+  }
+
+  /**
+   * The tiles of an image that is not upright would have seams where they
+   * meet inside of a pixel, hence they are joined on a canvas first. The sharp
+   * tiles of the focus are joined on their own, at their own scale.
+   */
+  #paintJoinedTiles(opIdx, use, transform, isMask) {
+    const { part, focus, tiles } = use;
+    const sharpest = Math.min(...tiles.map(getReductionFactor));
+    const { maxJoinedPixels } = this.#imageTiles;
+    if (!focus || getBoxPixels(part, sharpest) <= maxJoinedPixels) {
+      this.#paintJoinedPart(opIdx, use, transform, isMask);
+      return;
+    }
+    this.#paintFocusThenRestWithoutOverlap(opIdx, use, transform, isMask);
+  }
+
+  #paintFocusThenRestWithoutOverlap(opIdx, use, transform, isMask) {
+    const { ctx } = this;
+    const { focus } = use;
+    const { width, height } = ctx.canvas;
+    const [x0, y0, x1, y1] = focus.pixelBox;
+    for (const paintsFocus of [true, false]) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.beginPath();
+      ctx.rect(x0, y0, x1 - x0, y1 - y0);
+      if (!paintsFocus) {
+        ctx.rect(0, 0, width, height);
+      }
+      ctx.clip("evenodd");
+      this.#paintJoinedPart(
+        opIdx,
+        paintsFocus ? { ...use, part: focus.part } : use,
+        transform,
+        isMask
+      );
+      ctx.restore();
+    }
+  }
+
+  #paintJoinedPart(opIdx, { image, part, tiles }, transform, isMask) {
+    const { ctx } = this;
+    let scale = Math.min(...tiles.map(getReductionFactor));
+    let x, y, width, height;
+    for (; ; scale *= 1.1) {
+      x = Math.floor(part[0] / scale);
+      y = Math.floor(part[1] / scale);
+      width = Math.ceil(part[2] / scale) - x;
+      height = Math.ceil(part[3] / scale) - y;
+      if (width * height <= this.#imageTiles.maxJoinedPixels) {
+        break;
+      }
+    }
+
+    const joined = this.canvasFactory.create(width, height);
+    for (const tile of tiles) {
+      const { img, canvasEntry } = this.#getTileCanvas(tile, isMask);
+      drawTile(joined.context, img, tile, [1 / scale, 0, 0, 1 / scale, -x, -y]);
+      if (canvasEntry) {
+        this.canvasFactory.destroy(canvasEntry);
+      }
+    }
+    const joinedTransform = Util.transform(transform, [
+      scale,
+      0,
+      0,
+      scale,
+      x * scale,
+      y * scale,
+    ]);
+    if (isMask) {
+      this.#tintMask(opIdx, joined.context, joinedTransform);
+    }
+
+    const { img, paintWidth, paintHeight, tmpCanvas } = this._scaleImage(
+      joined.canvas,
+      Util.inverseTransform(joinedTransform)
+    );
+    const drawnWidth = Math.min(width, image.width / scale - x),
+      drawnHeight = Math.min(height, image.height / scale - y);
+    ctx.setTransform(...joinedTransform);
+    ctx.drawImage(
+      img,
+      0,
+      0,
+      (paintWidth * drawnWidth) / width,
+      (paintHeight * drawnHeight) / height,
+      0,
+      0,
+      drawnWidth,
+      drawnHeight
+    );
+    if (tmpCanvas) {
+      this.canvasFactory.destroy(tmpCanvas);
+    }
+    this.canvasFactory.destroy(joined);
+  }
+
+  #getTileCanvas({ imgData }, isMask) {
+    if (imgData.bitmap && !isMask) {
+      return this.applyTransferMapsToBitmap(imgData);
+    }
+    const canvasEntry = this.canvasFactory.create(
+      imgData.width,
+      imgData.height
+    );
+    if (isMask) {
+      putBinaryImageMask(canvasEntry.context, imgData);
+    } else {
+      putBinaryImageData(canvasEntry.context, imgData);
+      this.applyTransferMapsToCanvas(canvasEntry.context);
+    }
+    return { img: canvasEntry.canvas, canvasEntry };
+  }
+
+  #tintMask(opIdx, maskCtx, transform) {
+    const { fillColor, patternFill } = this.current;
+    maskCtx.globalCompositeOperation = "source-in";
+    maskCtx.fillStyle = patternFill
+      ? fillColor.getPattern(
+          this.ctx,
+          this,
+          Util.inverseTransform(transform),
+          PathType.FILL,
+          opIdx
+        )
+      : this.ctx.fillStyle;
+    maskCtx.fillRect(0, 0, maskCtx.canvas.width, maskCtx.canvas.height);
+  }
+
   #restoreInitialState() {
     // Finishing all opened operations such as SMask group painting.
     while (this.stateStack.length || this.inSMaskMode) {
@@ -909,6 +1271,7 @@ class CanvasGraphics {
   }
 
   endDrawing() {
+    this.#imageTiles?.close();
     this.#restoreInitialState();
 
     // Destroy all smask group canvases now that rendering is complete.
@@ -4046,6 +4409,10 @@ class CanvasGraphics {
 
     const count = img.count;
     img = this.getObject(opIdx, img.data, img);
+    if (img.reduced) {
+      this.#paintLargeImages(opIdx, /* isMask = */ true);
+      return;
+    }
     img.count = count;
 
     const started = this.#beginKnockoutElement(this.current.fillAlpha);
@@ -4091,6 +4458,10 @@ class CanvasGraphics {
     }
 
     img = this.getObject(opIdx, img.data, img);
+    if (img.reduced) {
+      this.#paintLargeImages(opIdx, /* isMask = */ true);
+      return;
+    }
 
     const started = this.#beginKnockoutElement(this.current.fillAlpha);
     const ctx = this.ctx;
@@ -4155,14 +4526,19 @@ class CanvasGraphics {
       ?.resetBBox(opIdx)
       .recordDependencies(opIdx, Dependencies.transformAndFill);
 
+    const largeUses = this.#imageTiles?.getUses(opIdx).values();
     for (const image of images) {
       const { data, width, height, transform } = image;
 
+      const img = this.getObject(opIdx, data, image);
+      if (img.reduced) {
+        const { value: use } = largeUses.next();
+        this.#paintLargeImage(opIdx, use, /* isMask = */ true);
+        continue;
+      }
       const maskCanvas = this.canvasFactory.create(width, height);
       const maskCtx = maskCanvas.context;
       maskCtx.save();
-
-      const img = this.getObject(opIdx, data, image);
       putBinaryImageMask(maskCtx, img);
 
       maskCtx.globalCompositeOperation = "source-in";
@@ -4215,6 +4591,11 @@ class CanvasGraphics {
       return;
     }
 
+    if (imgData.reduced) {
+      this.#paintLargeImages(opIdx, /* isMask = */ false);
+      return;
+    }
+
     this.paintInlineImageXObject(opIdx, imgData);
   }
 
@@ -4225,6 +4606,11 @@ class CanvasGraphics {
     const imgData = this.getObject(opIdx, objId);
     if (!imgData) {
       warn("Dependent image isn't ready yet");
+      return;
+    }
+
+    if (imgData.reduced) {
+      this.#paintLargeImages(opIdx, /* isMask = */ false);
       return;
     }
 
@@ -4285,10 +4671,7 @@ class CanvasGraphics {
     // It must be applied to the image before rescaling else some artifacts
     // could appear.
     // The final restore will reset it to its value.
-    const { filter } = ctx;
-    if (filter !== "none" && filter !== "") {
-      ctx.filter = "none";
-    }
+    disableContextFilter(ctx);
 
     // scale the image to the unit square
     ctx.scale(1 / width, -1 / height);
