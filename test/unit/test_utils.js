@@ -26,6 +26,8 @@ import { fetchData as fetchDataDOM } from "../../src/display/dom_utils.js";
 
 const TEST_PDFS_PATH = isNodeJS ? "./test/pdfs/" : "../pdfs/";
 
+const TEST_IMAGES_PATH = isNodeJS ? "./test/images/" : "../images/";
+
 const CMAP_URL = isNodeJS ? "./external/bcmaps/" : "../../external/bcmaps/";
 
 const STANDARD_FONT_DATA_URL = isNodeJS
@@ -318,7 +320,9 @@ export {
   fetchBuiltInCMapHelper,
   getCrossOriginHostname,
   STANDARD_FONT_DATA_URL,
+  TEST_IMAGES_PATH,
   TEST_PDFS_PATH,
   TestPdfsServer,
+  WASM_URL,
   XRefMock,
 };

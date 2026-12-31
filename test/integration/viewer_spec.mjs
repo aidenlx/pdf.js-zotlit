@@ -681,6 +681,112 @@ describe("PDF viewer", () => {
       });
     }
 
+    describe("with a large image that is only sharp on the screen", () => {
+      const forEachPage = setupPages("100%", 1, -1);
+
+      async function openCheckerboard() {
+        const size = 2048,
+          rowBytes = size / 8;
+        const pixels = new Uint8Array(rowBytes * size);
+        for (let i = 0; i < pixels.length; i++) {
+          pixels[i] = Math.floor(i / rowBytes) % 2 ? 0x55 : 0xaa;
+        }
+        const content = "800 0 0 800 0 0 cm /Im Do";
+        const objects = [
+          ["<< /Type /Catalog /Pages 2 0 R >>"],
+          ["<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+          [
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 800]" +
+              " /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>",
+          ],
+          [`<< /Length ${content.length} >>\nstream\n${content}\nendstream`],
+          [
+            `<< /Type /XObject /Subtype /Image /Width ${size}` +
+              ` /Height ${size} /BitsPerComponent 1 /ColorSpace /DeviceGray` +
+              ` /Length ${pixels.length} >>\nstream\n`,
+            pixels,
+            "\nendstream",
+          ],
+        ];
+        const parts = ["%PDF-1.7\n"];
+        objects.forEach((object, i) => {
+          parts.push(`${i + 1} 0 obj\n`, ...object, "\nendobj\n");
+        });
+        parts.push("trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF");
+
+        const app = window.PDFViewerApplication;
+        await app.open({
+          data: new Uint8Array(await new Blob(parts).arrayBuffer()),
+          imageReduction: {
+            picturePixels: 750_000,
+            pagePixels: 1_900_000,
+            documentPixels: 1_900_000,
+            browserJpegPixels: 1_900_000,
+            minPixels: 1e6,
+          },
+        });
+      }
+
+      function getContrastAtBottom() {
+        const container = document.getElementById("viewerContainer");
+        const canvas = document.querySelector(".page canvas:nth-child(2)");
+        const view = container.getBoundingClientRect(),
+          rect = canvas.getBoundingClientRect();
+        const { data } = canvas
+          .getContext("2d")
+          .getImageData(
+            Math.round(view.left - rect.left) + 100,
+            Math.round(view.top + container.clientHeight - rect.top) - 12,
+            400,
+            8
+          );
+        let min = 255,
+          max = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          min = Math.min(min, data[i]);
+          max = Math.max(max, data[i]);
+        }
+        return max - min;
+      }
+
+      it("must be sharp after a small scroll", async () => {
+        await forEachPage(async (browserName, page) => {
+          await page.evaluate(openCheckerboard);
+          await page.waitForSelector(".page canvas:nth-child(2)");
+
+          const handle = await waitForDetailRendered(page);
+          await page.evaluate(() => {
+            window.PDFViewerApplication.pdfViewer.currentScale = 3;
+            const container = document.getElementById("viewerContainer");
+            container.scrollTop = 1025;
+            container.scrollLeft = 1000;
+          });
+          await awaitPromise(handle);
+          await page.waitForFunction(
+            () =>
+              window.PDFViewerApplication.pdfViewer.getPageView(0).detailView
+                .renderingState === 3 /* RenderingStates.FINISHED */
+          );
+          expect(await page.evaluate(getContrastAtBottom))
+            .withContext(`In ${browserName}, before`)
+            .toBeGreaterThan(200);
+
+          const scrollWithinDetailArea = 45;
+          await page.evaluate(distance => {
+            document.getElementById("viewerContainer").scrollTop += distance;
+          }, scrollWithinDetailArea);
+          await page
+            .waitForFunction(`(${getContrastAtBottom})() > 200`, {
+              timeout: 5000,
+            })
+            .catch(() => {});
+          expect(await page.evaluate(getContrastAtBottom))
+            .withContext(`In ${browserName}, after`)
+            .toBeGreaterThan(200);
+        });
+      });
+    });
+
     for (const pixelRatio of [1, 2]) {
       describe(`with pixel ratio ${pixelRatio}`, () => {
         describe("setupPages()", () => {

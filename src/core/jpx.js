@@ -118,6 +118,25 @@ class JpxImage extends WasmImage {
     }
     throw new JpxError("No size marker found in JPX stream");
   }
+
+  /**
+   * @returns {number} How many times the image can be halved while decoding.
+   */
+  static getDecompositionLevels(stream) {
+    const { componentsCount } = this.parseImageProperties(stream);
+    // The SIZ segment ends with three bytes
+    // for each component.
+    stream.skip(3 * componentsCount);
+    let marker;
+    while ((marker = stream.getUint16()) > 0xff00 && marker !== 0xff90) {
+      if (marker === /* COD = */ 0xff52) {
+        stream.skip(7);
+        return stream.getByte();
+      }
+      stream.skip(stream.getUint16() - 2);
+    }
+    return 0;
+  }
 }
 
 export { JpxError, JpxImage };

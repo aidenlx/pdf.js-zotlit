@@ -45,6 +45,11 @@ import {
   LoopbackPort,
   StatTimer,
 } from "./api_utils.js";
+import {
+  ImageTileDraw,
+  ImageTileStore,
+  parseImageReduction,
+} from "./image_tiles.js";
 import { initGPU, isGPUReady } from "./webgpu.js";
 import { isDataScheme, isValidFetchUrl } from "./dom_utils.js";
 import { MessageHandler, wrapReason } from "../shared/message_handler.js";
@@ -97,6 +102,7 @@ const RENDERING_CANCELLED_TIMEOUT = 100; // ms
  * @property {number} gen
  */
 
+/** @typedef {import("./image_tiles.js").ImageReduction} ImageReduction */
 /**
  * Document initialization / loading parameters object.
  * @typedef {object} DocumentInitParameters
@@ -155,6 +161,12 @@ const RENDERING_CANCELLED_TIMEOUT = 100; // ms
  * @property {number} [maxImageSize] - The maximum allowed image size in total
  *   pixels, i.e. width * height. Images above this value will not be rendered.
  *   Use -1 for no limit, which is also the default value.
+ * @property {Partial<ImageReduction>} [imageReduction] - Limits the memory of
+ *   large images: each draw decodes them only in the area and at the size that
+ *   it paints. The ones that are inline, or in a tiling pattern or a Type3
+ *   glyph, are decoded once as a whole, reduced to `picturePixels`. The page is
+ *   rendered on the main thread. A limit that is not given has a default.
+ *   Without the option all images are decoded at their full size.
  * @property {boolean} [isOffscreenCanvasSupported] - Determines if we can use
  *   `OffscreenCanvas` in the worker. Primarily used to improve performance of
  *   image conversion/rendering.
@@ -260,6 +272,7 @@ function getDocument(src = {}) {
     Number.isInteger(src.maxImageSize) && src.maxImageSize > -1
       ? src.maxImageSize
       : -1;
+  const imageReduction = parseImageReduction(src.imageReduction);
   const isOffscreenCanvasSupported =
     typeof src.isOffscreenCanvasSupported === "boolean"
       ? src.isOffscreenCanvasSupported
@@ -330,6 +343,7 @@ function getDocument(src = {}) {
         );
   const disableWorkerRendering =
     src.disableWorkerRendering === true ||
+    !!imageReduction ||
     !isOffscreenCanvasSupported ||
     ownerDocument !== globalThis.document ||
     !!styleElement ||
@@ -395,6 +409,7 @@ function getDocument(src = {}) {
       isOffscreenCanvasSupported,
       isImageDecoderSupported,
       canvasMaxAreaInBytes,
+      imageReduction,
       fontExtraProperties,
       useSystemFonts,
       useWasm,
@@ -412,6 +427,7 @@ function getDocument(src = {}) {
     styleElement,
     rendererWorker: task._rendererWorker,
     enableWebGPU,
+    imageReduction,
     loadingParams: {
       disableAutoFetch,
       enableXfa,
@@ -1340,6 +1356,9 @@ class PDFDocumentProxy {
  * @property {boolean} [partialFrames] - Emit partial renderings of the page
  *   through `RenderTask.onFrame` while it is being drawn. Only has an effect
  *   when the page is rendered in a renderer worker.
+ * @property {Array<number>} [imageFocus] - The part of the canvas that the user
+ *   looks at, as [x0, y0, x1, y1] in its pixels. When the images of the page
+ *   don't fit in `imageReduction`, they stay sharp here the longest.
  * @property {OperationsFilter} [operationsFilter] - If provided, only
  *   run for which this function returns `true`.
  */
@@ -1584,6 +1603,7 @@ class PDFPageProxy {
     recordImages = false,
     recordOperations = false,
     partialFrames = false,
+    imageFocus = null,
     operationsFilter = null,
   }) {
     this._stats?.time("Overall");
@@ -1715,6 +1735,10 @@ class PDFPageProxy {
       pdfBug: this._pdfBug,
       pageColors,
       operationsFilter,
+      imageTiles: this._transport.createImageTileDraw({
+        pageIndex: this._pageIndex,
+        focus: imageFocus,
+      }),
       rendererWorker: this._transport.rendererWorker,
       waitForGPU: () => this._transport.waitForGPU(),
     });
@@ -2436,6 +2460,8 @@ class WorkerTransport {
 
   #hasMeshPattern = false;
 
+  #imageTileStore = null;
+
   #methodPromises = new Map();
 
   #networkStream = null;
@@ -2472,6 +2498,12 @@ class WorkerTransport {
     this.rendererWorker = params.rendererWorker;
     this.loadingParams = params.loadingParams;
     this._params = params;
+    if (params.imageReduction) {
+      this.#imageTileStore = new ImageTileStore(
+        messageHandler,
+        params.imageReduction
+      );
+    }
 
     this.canvasFactory = factory.canvasFactory;
     this.filterFactory = factory.filterFactory;
@@ -2645,6 +2677,7 @@ class WorkerTransport {
 
     Promise.all(waitOn).then(() => {
       this.commonObjs.clear();
+      this.#imageTileStore?.trim(/* maxPixels = */ 0);
       this.fontLoader.clear();
       this.#methodPromises.clear();
       this.filterFactory.destroy();
@@ -3253,6 +3286,7 @@ class WorkerTransport {
       }
     }
     this.commonObjs.clear();
+    this.#imageTileStore?.trim(/* maxPixels = */ 0);
     if (!keepLoadedFonts) {
       this.fontLoader.clear();
     }
@@ -3262,6 +3296,12 @@ class WorkerTransport {
     this.#methodPromises.clear();
     this.filterFactory.destroy(/* keepHCM = */ true);
     TextLayer.cleanup();
+  }
+
+  createImageTileDraw(params) {
+    return this.#imageTileStore
+      ? new ImageTileDraw(this.#imageTileStore, params)
+      : null;
   }
 
   cleanupPage(pageProxyId) {
@@ -3368,6 +3408,25 @@ class RenderTask {
   }
 
   /**
+   * The images whose area could not be decoded for this draw, with the option
+   * `imageReduction`. A softer version is painted if the document has one. If
+   * not, the rest of the page is painted, and then `promise` is rejected with a
+   * `MissingImagesException`.
+   * @type {Array<{imageKey: string, reason: Error}>}
+   */
+  get imageErrors() {
+    return this._internalRenderTask.imageErrors;
+  }
+
+  /**
+   * Whether an image is softer outside of `imageFocus` than in it.
+   * @type {boolean}
+   */
+  get isSharpOnlyInFocus() {
+    return this._internalRenderTask.isSharpOnlyInFocus;
+  }
+
+  /**
    * @type {boolean} Whether this render task draws in a renderer worker.
    */
   get isWorkerRendering() {
@@ -3407,6 +3466,7 @@ class InternalRenderTask {
     pdfBug = false,
     pageColors = null,
     operationsFilter = null,
+    imageTiles = null,
     rendererWorker = null,
     waitForGPU = null,
   }) {
@@ -3439,6 +3499,7 @@ class InternalRenderTask {
     this._canvas = params.canvas;
     this._canvasContext = params.canvas ? null : params.canvasContext;
     this._operationsFilter = operationsFilter;
+    this._imageTiles = imageTiles;
     this.#waitForGPU = waitForGPU;
 
     this.#rendererTask =
@@ -3475,6 +3536,14 @@ class InternalRenderTask {
     return this.#rendererTask
       ? this.#rendererTask.recordedBBoxes
       : this.#dependencyTracker?.take();
+  }
+
+  get imageErrors() {
+    return this._imageTiles?.errors ?? [];
+  }
+
+  get isSharpOnlyInFocus() {
+    return !!this._imageTiles?.isSharpOnlyInFocus;
   }
 
   get debugMetadata() {
@@ -3562,6 +3631,7 @@ class InternalRenderTask {
         transparency,
         background,
         invert,
+        imageTiles: this._imageTiles,
       });
     }
     this.operatorListIdx = 0;
@@ -3677,7 +3747,7 @@ class InternalRenderTask {
       if (lastChunk) {
         this.gfx?.endDrawing();
         InternalRenderTask.#canvasInUse.delete(this._canvas);
-        this.callback();
+        this.callback(this._imageTiles?.getException());
       }
     }
   }
