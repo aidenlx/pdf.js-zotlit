@@ -1467,6 +1467,14 @@ describe("pdf_find_controller", function () {
         isSelected: true,
       },
     ]);
+    expect(pdfFindController.pageMatchRests[4]).toEqual([
+      {
+        pageIdx: 4,
+        start: 0,
+        length: "resentations are assigned".length,
+        match: { pageIdx: 3, matchIdx: 0 },
+      },
+    ]);
 
     pdfFindController.setDocument(null);
     await loadingTask.destroy();
@@ -1567,6 +1575,78 @@ describe("pdf_find_controller", function () {
       pageMatches: [["Hidden riversShown ".length]],
       pageMatchesLength: [["rivers".length]],
     });
+
+    pdfFindController.setDocument(null);
+    await loadingTask.destroy();
+  });
+
+  it("lists the matches of each page, and selects the one that is asked for", async function () {
+    const { eventBus, loadingTask, pdfFindController } =
+      await initPdfFindController();
+    const listed = [];
+    const controlStates = [];
+    eventBus.on("updatefindcontrolstate", ({ state, matchesCount }) =>
+      controlStates.push([state, matchesCount.current])
+    );
+    await new Promise(resolve => {
+      eventBus.on("updatefindpagematches", ({ pageIndex, pagesLeft }) => {
+        listed.push([
+          pageIndex,
+          pdfFindController.pageMatches[pageIndex].length,
+        ]);
+        if (pagesLeft === 0) {
+          resolve();
+        }
+      });
+      eventBus.dispatch("find", {
+        source: null,
+        type: "",
+        query: "Dynamic",
+        listOnly: true,
+      });
+    });
+    expect(listed).toEqual(
+      [11, 5, 0, 3, 0, 0, 0, 1, 1, 1, 0, 3, 4, 4].map((n, i) => [i, n])
+    );
+    expect(pdfFindController.selected).toEqual({ pageIdx: -1, matchIdx: -1 });
+    expect(controlStates).toEqual([[FindState.PENDING, 0]]);
+
+    pdfFindController.selectMatch(3, 3); // The page has three matches.
+    expect(pdfFindController.selected).toEqual({ pageIdx: -1, matchIdx: -1 });
+    pdfFindController.selectMatch(3, 1);
+    expect(pdfFindController.selected).toEqual({ pageIdx: 3, matchIdx: 1 });
+    expect(controlStates.at(-1)).toEqual([FindState.FOUND, 18]);
+
+    pdfFindController.setDocument(null);
+    await loadingTask.destroy();
+  });
+
+  it("scrolls to a selected match only when asked", async function () {
+    const { eventBus, loadingTask, pdfFindController } =
+      await initPdfFindController();
+    await new Promise(resolve => {
+      eventBus.on("updatefindpagematches", ({ pagesLeft }) => {
+        if (pagesLeft === 0) {
+          resolve();
+        }
+      });
+      eventBus.dispatch("find", {
+        source: null,
+        type: "",
+        query: "Dynamic",
+        listOnly: true,
+      });
+    });
+    const element = { scrollIntoView: jasmine.createSpy("scrollIntoView") };
+    const place = { element, pageIndex: 3, matchIndex: 1 };
+
+    pdfFindController.selectMatch(3, 1, { scroll: false });
+    pdfFindController.scrollMatchIntoView(place);
+    expect(element.scrollIntoView).not.toHaveBeenCalled();
+
+    pdfFindController.selectMatch(3, 1);
+    pdfFindController.scrollMatchIntoView(place);
+    expect(element.scrollIntoView).toHaveBeenCalledTimes(1);
 
     pdfFindController.setDocument(null);
     await loadingTask.destroy();
