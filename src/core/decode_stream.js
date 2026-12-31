@@ -168,6 +168,22 @@ class DecodeStream extends BaseStream {
     this.pos = 0;
   }
 
+  /**
+   * Forgets the bytes already read. After this the stream cannot be reset.
+   * @param {number} [lookBehind] - The read bytes that the caller needs.
+   */
+  releaseRead(lookBehind = 0) {
+    const deflateWindow = 1 << 15;
+    const from = this.pos - Math.max(lookBehind, deflateWindow);
+    const leastReleased = 1 << 19;
+    if (from >= leastReleased) {
+      this.buffer.copyWithin(0, from, this.bufferLength);
+      this.bufferLength -= from;
+      this.pos -= from;
+    }
+    this.stream?.releaseRead?.();
+  }
+
   makeSubStream(start, length, dict = null) {
     if (length === undefined) {
       while (!this.eof) {

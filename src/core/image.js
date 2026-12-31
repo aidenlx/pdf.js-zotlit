@@ -734,7 +734,7 @@ class PDFImage {
     });
   }
 
-  static #undoPreblend(buffer, length, matteR, matteG, matteB) {
+  static undoPreblend(buffer, length, matteR, matteG, matteB) {
     for (let i = 0; i < length; i += 4) {
       const alpha = buffer[i + 3];
       if (alpha === 0) {
@@ -764,7 +764,7 @@ class PDFImage {
       return;
     }
     const matteRgb = this.colorSpace.getRgb(matte, 0);
-    PDFImage.#undoPreblend(
+    PDFImage.undoPreblend(
       buffer,
       width * height * 4,
       matteRgb[0],
@@ -805,7 +805,7 @@ class PDFImage {
 
       if (this.jpxPremultiplied) {
         const matteRgb = this.preblendMatte;
-        PDFImage.#undoPreblend(
+        PDFImage.undoPreblend(
           imgArray,
           imgArray.length,
           matteRgb?.[0] ?? 0,

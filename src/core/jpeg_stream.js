@@ -115,11 +115,58 @@ class JpegStream extends DecodeStream {
     return this.buffer;
   }
 
+  async *decodePart(options) {
+    const bytes =
+      (this.canAsyncDecodeImageFromBuffer &&
+        (await this.stream.asyncGetBytes())) ||
+      this.bytes;
+    yield* new JpegImage(this.jpegOptions).decodePart(
+      this.#skipUselessBytes(bytes),
+      options
+    );
+  }
+
   get canAsyncDecodeImageFromBuffer() {
     return this.stream.isAsync;
   }
 
-  async getTransferableImage(width, height) {
+  /**
+   * Whether `ImageDecoder` decodes at the requested smaller dimensions, and not
+   * at the full size as in WebKit.
+   */
+  static get canReduceInImageDecoder() {
+    return shadow(
+      this,
+      "canReduceInImageDecoder",
+      (async () => {
+        try {
+          const canvas = new OffscreenCanvas(16, 16);
+          canvas.getContext("2d").fillRect(0, 0, 16, 16);
+          const blob = await canvas.convertToBlob({ type: "image/jpeg" });
+          const decoder = new ImageDecoder({
+            data: await blob.arrayBuffer(),
+            type: "image/jpeg",
+            desiredWidth: 8,
+            desiredHeight: 8,
+          });
+          const { image } = await decoder.decode();
+          const isReduced = image.displayWidth === 8;
+          image.close();
+          decoder.close();
+          return isReduced;
+        } catch {
+          return false;
+        }
+      })()
+    );
+  }
+
+  /**
+   * @param {number} width - The width from the image dictionary.
+   * @param {number} height - The height from the image dictionary.
+   * @param {number} [power] - Asks for 1 / 2 ** `power` of the size.
+   */
+  async getTransferableImage(width, height, power = 0) {
     if (!(await JpegStream.canUseImageDecoder)) {
       return null;
     }
@@ -145,7 +192,8 @@ class JpegStream extends DecodeStream {
         return null;
       }
       const { width: frameWidth, height: frameHeight } = useImageDecoder;
-      const reducePower = ImageResizer.getReducePower(frameWidth, frameHeight);
+      const reducePower =
+        power || ImageResizer.getReducePower(frameWidth, frameHeight);
       if (
         (frameWidth !== width || frameHeight !== height) &&
         (reducePower || !frameHeight)

@@ -20,6 +20,10 @@ import { RenderingStates } from "./renderable_view.js";
 class PDFPageDetailView extends BasePDFPageView {
   #detailArea = null;
 
+  #onlySharpArea = null;
+
+  #visibleArea = null;
+
   /**
    * @type {boolean} True when the last rendering attempt of the view was
    *                 cancelled due to a `.reset()` call. This will happen when
@@ -97,6 +101,16 @@ class PDFPageDetailView extends BasePDFPageView {
       return true;
     }
 
+    if (
+      this.#onlySharpArea &&
+      (visibleArea.minX < this.#onlySharpArea.minX ||
+        visibleArea.minY < this.#onlySharpArea.minY ||
+        visibleArea.maxX > this.#onlySharpArea.maxX ||
+        visibleArea.maxY > this.#onlySharpArea.maxY)
+    ) {
+      return true;
+    }
+
     const paddingLeftSize = visibleArea.minX - minDetailX;
     const paddingRightSize = maxDetailX - visibleArea.maxX;
     const paddingTopSize = visibleArea.minY - minDetailY;
@@ -131,6 +145,7 @@ class PDFPageDetailView extends BasePDFPageView {
       return;
     }
 
+    this.#visibleArea = visibleArea;
     if (!this.#shouldRenderDifferentArea(visibleArea)) {
       return;
     }
@@ -182,11 +197,17 @@ class PDFPageDetailView extends BasePDFPageView {
   }
 
   _getRenderingContext(canvas, transform) {
-    const baseContext = this.pageView._getRenderingContext(
-      canvas,
-      transform,
-      false
-    );
+    const { minX, minY, maxX, maxY } = this.#visibleArea;
+    const [scaleX, , , scaleY, offsetX, offsetY] = transform;
+    const baseContext = {
+      ...this.pageView._getRenderingContext(canvas, transform, false),
+      imageFocus: [
+        minX * scaleX + offsetX,
+        minY * scaleY + offsetY,
+        maxX * scaleX + offsetX,
+        maxY * scaleY + offsetY,
+      ],
+    };
     const recordedBBoxes = this.pdfPage.recordedBBoxes;
 
     if (!recordedBBoxes || !this.enableOptimizedPartialRendering) {
@@ -269,7 +290,9 @@ class PDFPageDetailView extends BasePDFPageView {
 
     const { width, height } = viewport;
 
-    const area = this.#detailArea;
+    const area = this.#detailArea,
+      visibleArea = this.#visibleArea;
+    this.#onlySharpArea = null;
 
     const { pixelRatio } = OutputScale;
     const transform = [
@@ -296,7 +319,10 @@ class PDFPageDetailView extends BasePDFPageView {
         this._resetCanvas();
         this.canvas = prevCanvas;
       },
-      () => {
+      renderTask => {
+        if (renderTask.isSharpOnlyInFocus) {
+          this.#onlySharpArea = visibleArea;
+        }
         this.pageView._refreshAnnotationLayer();
         this.dispatchPageRendered(
           /* cssTransform */ false,
