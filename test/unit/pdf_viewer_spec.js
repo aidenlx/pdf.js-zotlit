@@ -13,11 +13,11 @@
  * limitations under the License.
  */
 
+import { PDFPageViewBuffer, PDFViewer } from "../../web/pdf_viewer.js";
 import { EventBus } from "../../web/event_utils.js";
 import { isNodeJS } from "../../src/shared/util.js";
 import { OutputScale } from "../../src/display/display_utils.js";
 import { PDFPageDetailView } from "../../web/pdf_page_detail_view.js";
-import { PDFPageViewBuffer } from "../../web/pdf_viewer.js";
 import { PDFRenderingQueue } from "../../web/pdf_rendering_queue.js";
 import { RenderingStates } from "../../web/renderable_view.js";
 
@@ -80,19 +80,108 @@ describe("PDFViewer", function () {
     const next = { id: 2, renderingState: RenderingStates.INITIAL };
     const first = { id: page.id, view: page };
     const visible = { first, last: first, views: [first] };
-    const priority = scrolling =>
+    const priority = ahead =>
       queue.getHighestPriority(
         visible,
         [page, next],
         true,
         false,
         false,
-        scrolling
+        ahead
       );
-    expect(priority(false)).toBe(next);
+    expect(priority(0)).toBe(next);
     page.imageTilePixelLimit = 8e6;
-    expect(priority(false)).toBeNull();
-    expect(priority(true)).toBe(next);
+    expect(priority(0)).toBeNull();
+    expect(priority(1)).toBe(next);
+  });
+
+  it("prepares up to three tiled pages in scroll order after a fast scroll", () => {
+    const queue = new PDFRenderingQueue();
+    const views = Array.from({ length: 9 }, (_, i) => ({
+      id: i + 1,
+      renderingState: RenderingStates.INITIAL,
+    }));
+    const page = views[4];
+    page.renderingState = RenderingStates.FINISHED;
+    const first = { id: page.id, view: page };
+    const visible = { first, last: first, views: [first] };
+    const priority = (down, ahead, spread = false) =>
+      queue.getHighestPriority(visible, views, down, spread, false, ahead);
+
+    views[5].renderingState = RenderingStates.FINISHED;
+    expect(priority(true, 3)).toBeNull();
+    page.imageTilePixelLimit = 32e6;
+    expect(priority(true, 1)).toBeNull();
+    expect(priority(true, 1, true)).toBe(views[6]);
+    expect(priority(true, 3)).toBe(views[6]);
+    views[6].renderingState = RenderingStates.FINISHED;
+    expect(priority(true, 3)).toBe(views[7]);
+    views[7].renderingState = RenderingStates.FINISHED;
+    expect(priority(true, 3)).toBeNull();
+
+    views[3].renderingState = RenderingStates.FINISHED;
+    expect(priority(false, 3)).toBe(views[2]);
+    page.detailView = { renderingState: RenderingStates.INITIAL };
+    expect(priority(false, 3)).toBe(page.detailView);
+  });
+
+  it("stops preparing distant pages on pause, reversal or zoom", async () => {
+    if (isNodeJS) {
+      pending("PDFViewer needs a document.");
+    }
+    const ac = new AbortController();
+    const container = document.createElement("div");
+    Object.defineProperty(container, "clientHeight", { value: 800 });
+    spyOn(document.documentElement.style, "setProperty");
+    const viewer = new PDFViewer({
+      container,
+      viewer: document.createElement("div"),
+      eventBus: new EventBus(),
+      l10n: {},
+      abortSignal: ac.signal,
+    });
+    viewer.pdfDocument = {};
+    viewer._pages = Array.from({ length: 7 }, (_, i) => ({
+      id: i + 1,
+      pdfPage: {},
+      update() {},
+      imageTilePixelLimit: 32e6,
+      renderingState:
+        i === 0 || i === 6 ? RenderingStates.INITIAL : RenderingStates.FINISHED,
+    }));
+    const first = { id: 4, view: viewer.getPageView(3) };
+    const visible = { first, last: first, views: [first] };
+    spyOn(viewer, "update");
+    spyOn(viewer, "scrollPageIntoView");
+    spyOn(viewer.renderingQueue, "renderView");
+    let now = 0;
+    spyOn(performance, "now").and.callFake(() => now);
+    const scroll = dy => {
+      now += 16;
+      viewer.scroll.down = dy > 0;
+      viewer.scroll.lastY += dy;
+      viewer._scrollUpdate();
+      return viewer.forceRendering(visible);
+    };
+    try {
+      expect(scroll(800)).toBeFalse();
+      expect(scroll(100)).toBeFalse();
+      expect(scroll(400)).toBeTrue();
+      now += 200;
+      expect(viewer.forceRendering(visible)).toBeTrue();
+      now += 50;
+      expect(viewer.forceRendering(visible)).toBeFalse();
+      expect(scroll(800)).toBeFalse();
+      expect(scroll(800)).toBeTrue();
+      expect(scroll(-800)).toBeFalse();
+      expect(scroll(-800)).toBeTrue();
+      viewer.currentScale = 2;
+      expect(viewer.forceRendering(visible)).toBeFalse();
+    } finally {
+      await Promise.resolve();
+      viewer._resetView();
+      ac.abort();
+    }
   });
 
   describe("PDFPageViewBuffer", function () {

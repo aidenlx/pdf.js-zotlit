@@ -108,7 +108,7 @@ class PDFRenderingQueue {
    * @param {boolean} scrolledDown
    * @param {boolean} [preRenderExtra]
    * @param {boolean} [ignoreDetailViews]
-   * @param {boolean} [isScrolling] - Scrolling without a pending zoom.
+   * @param {number} [tiledPagesAhead] - Pages to prepare for a tiled scroll.
    */
   getHighestPriority(
     visible,
@@ -116,7 +116,7 @@ class PDFRenderingQueue {
     scrolledDown,
     preRenderExtra = false,
     ignoreDetailViews = false,
-    isScrolling = false
+    tiledPagesAhead = 0
   ) {
     /**
      * The state has changed. Figure out which page has the highest priority to
@@ -169,30 +169,21 @@ class PDFRenderingQueue {
       }
     }
 
-    if (
-      !isScrolling &&
-      visibleViews.some(({ view }) => view.imageTilePixelLimit)
-    ) {
-      return null;
+    let count = preRenderExtra ? 2 : 1;
+    if (visibleViews.some(({ view }) => view.imageTilePixelLimit)) {
+      if (!tiledPagesAhead) {
+        return null;
+      }
+      count = Math.max(count, tiledPagesAhead);
     }
 
-    // All the visible views have rendered; try to render next/previous page.
-    // (IDs start at 1, so no need to add 1 when `scrolledDown === true`.)
-    let preRenderIndex = scrolledDown ? lastId : firstId - 2;
-    let preRenderView = views[preRenderIndex];
-
-    if (preRenderView && !this.isViewFinished(preRenderView)) {
-      return preRenderView;
-    }
-    if (preRenderExtra) {
-      preRenderIndex += scrolledDown ? 1 : -1;
-      preRenderView = views[preRenderIndex];
-
-      if (preRenderView && !this.isViewFinished(preRenderView)) {
-        return preRenderView;
+    for (let offset = 1; offset <= count; offset++) {
+      const id = scrolledDown ? lastId + offset : firstId - offset;
+      const view = views[id - 1];
+      if (view && !this.isViewFinished(view)) {
+        return view;
       }
     }
-    // Everything that needs to be rendered has been.
     return null;
   }
 

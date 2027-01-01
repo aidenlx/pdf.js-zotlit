@@ -73,6 +73,8 @@ import { RenderingStates } from "./renderable_view.js";
 import { SimpleLinkService } from "./pdf_link_service.js";
 
 const DEFAULT_CACHE_SIZE = 10;
+const SCROLL_TIMEOUT = 100;
+const FAST_SCROLL_TIMEOUT = 250;
 
 const PagesCountLimit = {
   FORCE_SCROLL_MODE_PAGE: 10000,
@@ -273,6 +275,8 @@ class PDFViewer {
   #printingAllowed = true;
 
   #scrollTimeoutId = null;
+
+  #lastScroll = null;
 
   #staleLocation = false;
 
@@ -1478,13 +1482,36 @@ class PDFViewer {
       return;
     }
 
+    const previous = this.#lastScroll;
+    this.#lastScroll = null;
+    if (
+      this.#scaleTimeoutId === null &&
+      this.#previousContainerHeight > 0 &&
+      this._scrollMode === ScrollMode.VERTICAL &&
+      this._spreadMode === SpreadMode.NONE
+    ) {
+      const { lastY: top, down } = this.scroll;
+      const now = performance.now();
+      let fastUntil = 0;
+      if (previous?.down === down) {
+        fastUntil = previous.fastUntil;
+        if (
+          now - previous.time < SCROLL_TIMEOUT &&
+          Math.abs(top - previous.top) >= this.#previousContainerHeight / 2
+        ) {
+          fastUntil = now + FAST_SCROLL_TIMEOUT;
+        }
+      }
+      this.#lastScroll = { top, down, time: now, fastUntil };
+    }
+
     if (this.#scrollTimeoutId) {
       clearTimeout(this.#scrollTimeoutId);
     }
     this.#scrollTimeoutId = setTimeout(() => {
       this.#scrollTimeoutId = null;
       this.update();
-    }, 100);
+    }, SCROLL_TIMEOUT);
 
     this.update();
   }
@@ -2210,13 +2237,24 @@ class PDFViewer {
       (this.#scrollTimeoutId !== null &&
         visiblePages.views.some(page => page.detailView?.renderingCancelled));
 
+    let tiledPagesAhead = 0;
+    if (this.#scaleTimeoutId === null) {
+      if (
+        this.#lastScroll?.down === scrollAhead &&
+        performance.now() < this.#lastScroll.fastUntil
+      ) {
+        tiledPagesAhead = 3;
+      } else if (this.#scrollTimeoutId !== null) {
+        tiledPagesAhead = 1;
+      }
+    }
     const pageView = this.renderingQueue.getHighestPriority(
       visiblePages,
       this._pages,
       scrollAhead,
       preRenderExtra,
       ignoreDetailViews,
-      this.#scrollTimeoutId !== null && this.#scaleTimeoutId === null
+      tiledPagesAhead
     );
 
     if (pageView) {
@@ -2352,6 +2390,7 @@ class PDFViewer {
     this._previousScrollMode = this._scrollMode;
 
     this.clearSelection();
+    this.#lastScroll = null;
     this._scrollMode = mode;
     this.eventBus.dispatch("scrollmodechanged", { source: this, mode });
 
@@ -2418,6 +2457,7 @@ class PDFViewer {
       throw new Error(`Invalid spread mode: ${mode}`);
     }
     this.clearSelection();
+    this.#lastScroll = null;
     this._spreadMode = mode;
     this.eventBus.dispatch("spreadmodechanged", { source: this, mode });
 
@@ -2692,6 +2732,7 @@ class PDFViewer {
   }
 
   #cleanupTimeouts() {
+    this.#lastScroll = null;
     if (this.#scaleTimeoutId !== null) {
       clearTimeout(this.#scaleTimeoutId);
       this.#scaleTimeoutId = null;
