@@ -262,7 +262,7 @@ class PDFPageDetailView extends BasePDFPageView {
       console.error("Must be in new state before drawing");
       this.reset(); // Ensure that we reset all state to prevent issues.
     }
-    const { div, pdfPage, viewport } = this.pageView;
+    const { div, pdfPage, viewport, imageTilePixelLimit } = this.pageView;
 
     if (!pdfPage) {
       this.renderingState = RenderingStates.FINISHED;
@@ -295,6 +295,22 @@ class PDFPageDetailView extends BasePDFPageView {
     this.#onlySharpArea = null;
 
     const { pixelRatio } = OutputScale;
+    if (
+      imageTilePixelLimit &&
+      Math.floor(area.width * pixelRatio) *
+        Math.floor(area.height * pixelRatio) >
+        imageTilePixelLimit
+    ) {
+      const { minX, minY, maxX, maxY } = visibleArea;
+      const padX = (maxX - minX) / 8;
+      const padY = (maxY - minY) / 8;
+      const right = Math.min(area.minX + area.width, maxX + padX);
+      const bottom = Math.min(area.minY + area.height, maxY + padY);
+      area.minX = Math.max(area.minX, minX - padX);
+      area.minY = Math.max(area.minY, minY - padY);
+      area.width = right - area.minX;
+      area.height = bottom - area.minY;
+    }
     const transform = [
       pixelRatio,
       0,

@@ -13,11 +13,67 @@
  * limitations under the License.
  */
 
+import { EventBus } from "../../web/event_utils.js";
+import { isNodeJS } from "../../src/shared/util.js";
+import { OutputScale } from "../../src/display/display_utils.js";
+import { PDFPageDetailView } from "../../web/pdf_page_detail_view.js";
 import { PDFPageViewBuffer } from "../../web/pdf_viewer.js";
 import { PDFRenderingQueue } from "../../web/pdf_rendering_queue.js";
 import { RenderingStates } from "../../web/renderable_view.js";
 
 describe("PDFViewer", function () {
+  it("limits the padding of a large tiled draw and keeps the visible area", async () => {
+    if (isNodeJS) {
+      pending("document.createElement is not supported in Node.js.");
+    }
+    const ratio = 2;
+    spyOnProperty(OutputScale, "pixelRatio", "get").and.returnValue(ratio);
+    const draw = async (start, limit, maxPixels = 2e6) => {
+      let result;
+      const pageView = {
+        div: document.createElement("div"),
+        eventBus: new EventBus(),
+        viewport: { width: 2000, height: 2000, scale: 1 },
+        capCanvasAreaFactor: -1,
+        maxCanvasPixels: maxPixels * ratio ** 2,
+        imageTilePixelLimit: null,
+        pdfPage: {
+          render({ canvas, imageFocus }) {
+            result = [canvas.width, canvas.height, ...imageFocus];
+            return { promise: Promise.resolve() };
+          },
+        },
+        _ensureCanvasWrapper() {
+          return this.div;
+        },
+        _getRenderingContext: canvas => ({ canvas }),
+        _refreshAnnotationLayer() {},
+      };
+      const detail = new PDFPageDetailView({ pageView });
+      pageView.detailView = detail;
+      detail.update({
+        visibleArea: {
+          minX: start,
+          minY: start,
+          maxX: start + 400,
+          maxY: start + 320,
+        },
+      });
+      pageView.imageTilePixelLimit = limit && limit * ratio ** 2;
+      await detail.draw();
+      return result;
+    };
+    const pixels = values => values.map(value => value * ratio);
+    expect(await draw(500, null)).toEqual(
+      pixels([1200, 960, 400, 320, 800, 640])
+    );
+    expect(await draw(500, 1e6)).toEqual(pixels([500, 400, 50, 40, 450, 360]));
+    expect(await draw(0, 1e6)).toEqual(pixels([800, 640, 0, 0, 400, 320]));
+    expect(await draw(500, 1e5, 128000)).toEqual(
+      pixels([400, 320, 0, 0, 400, 320])
+    );
+  });
+
   it("pre-renders a neighbor of a tiled page only while scrolling", () => {
     const queue = new PDFRenderingQueue();
     const page = { id: 1, renderingState: RenderingStates.FINISHED };
