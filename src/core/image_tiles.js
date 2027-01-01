@@ -499,7 +499,7 @@ async function decodeRows(pdfImage, areas, { pause, scanLines }, onArea) {
   await reduceRows(rows, grid, power, areas, onArea);
 }
 
-async function tryDecodeInBrowser(pdfImage, areas, limits) {
+async function tryDecodeInBrowser(pdfImage, areas, limits, onArea) {
   const { image, colorSpace, drawWidth, drawHeight } = pdfImage;
   if (
     !(image instanceof JpegStream) ||
@@ -508,7 +508,7 @@ async function tryDecodeInBrowser(pdfImage, areas, limits) {
     pdfImage.needsDecode ||
     !["DeviceGray", "DeviceRGB"].includes(colorSpace?.name)
   ) {
-    return null;
+    return false;
   }
   const maxPixels = Math.min(limits.browserJpegPixels, limits.picturePixels);
   const power = Math.min(...areas.map(area => area.power));
@@ -522,37 +522,59 @@ async function tryDecodeInBrowser(pdfImage, areas, limits) {
     (drawWidth * drawHeight > limits.browserJpegPixels &&
       !(await JpegStream.canReduceInImageDecoder))
   ) {
-    return null;
+    return false;
   }
   const frame = await image.getTransferableImage(drawWidth, drawHeight, power);
   if (!frame) {
-    return null;
+    return false;
   }
-  const canvas = new OffscreenCanvas(stored.width, stored.height);
-  const ctx = canvas.getContext("2d");
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(frame, 0, 0, stored.width, stored.height);
-  frame.close();
-  return canvas;
+  let decoded;
+  try {
+    try {
+      decoded = new OffscreenCanvas(stored.width, stored.height);
+      const ctx = decoded.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(frame, 0, 0, stored.width, stored.height);
+    } finally {
+      frame.close();
+    }
+    for (const area of areas) {
+      const bitmap = drawArea(decoded, pdfImage, area);
+      const { width, height } = bitmap;
+      await onArea(area, { width, height, bitmap });
+    }
+    return true;
+  } finally {
+    if (decoded) {
+      decoded.width = decoded.height = 0;
+    }
+  }
+}
+
+function renderBitmap(width, height, draw) {
+  const canvas = new OffscreenCanvas(width, height);
+  try {
+    draw(canvas.getContext("2d"));
+    return canvas.transferToImageBitmap();
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
 }
 
 function drawArea(decoded, pdfImage, { power, step, x, y, width, height }) {
   const size = sizeAt(pdfImage, power);
   const stored = getStoredSize({ width, height }, step);
-  const canvas = new OffscreenCanvas(stored.width, stored.height);
-  const ctx = canvas.getContext("2d");
-  ctx.imageSmoothingQuality = "high";
-  ctx.scale(stored.width / width, stored.height / height);
-  ctx.drawImage(decoded, -x, -y, size.width, size.height);
-  return canvas.transferToImageBitmap();
+  return renderBitmap(stored.width, stored.height, ctx => {
+    ctx.imageSmoothingQuality = "high";
+    ctx.scale(stored.width / width, stored.height / height);
+    ctx.drawImage(decoded, -x, -y, size.width, size.height);
+  });
 }
 
 function toBitmap(data, width, height) {
-  const canvas = new OffscreenCanvas(width, height);
-  canvas
-    .getContext("2d")
-    .putImageData(new ImageData(data, width, height), 0, 0);
-  return canvas.transferToImageBitmap();
+  return renderBitmap(width, height, ctx => {
+    ctx.putImageData(new ImageData(data, width, height), 0, 0);
+  });
 }
 
 /**
@@ -578,16 +600,11 @@ async function decodeAreas({
   const { imageReduction, isOffscreenCanvasSupported } = options;
   const pdfImage = await createImage();
 
-  if (isOffscreenCanvasSupported) {
-    const decoded = await tryDecodeInBrowser(pdfImage, areas, imageReduction);
-    if (decoded) {
-      for (const area of areas) {
-        const bitmap = drawArea(decoded, pdfImage, area);
-        const { width, height } = bitmap;
-        await onArea(area, { width, height, bitmap });
-      }
-      return;
-    }
+  if (
+    isOffscreenCanvasSupported &&
+    (await tryDecodeInBrowser(pdfImage, areas, imageReduction, onArea))
+  ) {
+    return;
   }
 
   const pause = createPause(isCancelled);
