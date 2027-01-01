@@ -3801,6 +3801,9 @@ class CanvasGraphics {
       const clip = new Path2D();
       clip.rect(x0, y0, x1 - x0, y1 - y0);
       this.ctx.clip(clip);
+      if (this.#imageTiles) {
+        this.current.updateClipFromPath();
+      }
       this.dependencyTracker?.recordClipBox(opIdx, this.ctx, x0, x1, y0, y1);
       this.endPath(opIdx);
     }
@@ -3853,6 +3856,15 @@ class CanvasGraphics {
           clip = path;
         }
         currentCtx.clip(clip);
+        if (this.#imageTiles) {
+          const transform = getCurrentTransform(currentCtx);
+          Util.axialAlignedBoundingBox(
+            group.bbox,
+            group.matrix ? Util.transform(transform, group.matrix) : transform,
+            this.current.minMax
+          );
+          this.current.updateClipFromPath();
+        }
       }
       // Unlike the intermediate-canvas path below, the content is drawn
       // straight onto the parent canvas with no later compositing step, so the

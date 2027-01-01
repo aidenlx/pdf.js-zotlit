@@ -1077,6 +1077,33 @@ describe("display image_tiles", function () {
       await loadingTask.destroy();
     });
 
+    for (const [name, group] of [
+      ["form", ""],
+      ["transparency group", "/Group << /S /Transparency >>"],
+    ]) {
+      it(`asks only for the part of a ${name} inside both clips`, async function () {
+        const form = {
+          dict:
+            "/Type /XObject /Subtype /Form /BBox [10 55 360 100]" +
+            " /Matrix [1 0 0 1 125 70]" +
+            ` /Resources << ${IMAGES} >> ${group}`,
+          data: "600 0 0 500 0 0 cm /Im Do",
+        };
+        const { loadingTask, render, takeRequests } = await openPage(
+          createPdf("145 110 80 280 re W n /F Do", "/XObject << /F 11 0 R >>", [
+            await createStripes(1200, 1000),
+            form,
+          ])
+        );
+        const pixels = await render({ scale: 2 });
+        expect(getContrast(pixels, [300, 680, 440, 740])).toBeGreaterThan(200);
+        expect(takeRequests()[0].tiles).toEqual([
+          { power: 0, step: 0, column: 0, row: 3 },
+        ]);
+        await loadingTask.destroy();
+      });
+    }
+
     it("limits an image whose mask has another shape", async function () {
       const { loadingTask, page, render, takeRequests } = await openPage(
         createPdf(PLACED, IMAGES, [
