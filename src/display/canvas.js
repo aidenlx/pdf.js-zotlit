@@ -1079,18 +1079,16 @@ class CanvasGraphics {
     const scaleX = Math.hypot(a, b),
       scaleY = Math.hypot(c, d);
     const snapped = snapAxisAlignedToPixels(pixelTransform, image);
-    ctx.imageSmoothingEnabled =
-      tiles.some(tile => getReductionFactor(tile) > 1) ||
-      getImageSmoothingEnabled(
-        pixelTransform,
-        image.interpolate,
-        this.pixelRatio
-      );
-    const finestScale =
-      Math.min(scaleX, scaleY) * Math.min(...tiles.map(getReductionFactor));
+    const smooth = getImageSmoothingEnabled(
+      pixelTransform,
+      image.interpolate,
+      this.pixelRatio
+    );
+    const sharpest = Math.min(...tiles.map(getReductionFactor));
     // Below that, `drawImage` would lose pixels, see `_scaleImage`.
-    if (snapped && finestScale >= 0.5) {
+    if (snapped && Math.min(scaleX, scaleY) * sharpest >= 0.5) {
       for (const tile of tiles) {
+        ctx.imageSmoothingEnabled = smooth || getReductionFactor(tile) > 1;
         const { img, canvasEntry } = this.#getTileCanvas(tile, isMask);
         if (isMask) {
           const { power, rect, imgData } = tile;
@@ -1114,6 +1112,7 @@ class CanvasGraphics {
         }
       }
     } else if (tiles.length > 0) {
+      ctx.imageSmoothingEnabled = smooth || sharpest > 1;
       this.#paintJoinedTiles(opIdx, use, snapped ?? pixelTransform, isMask);
     }
     ctx.restore();
