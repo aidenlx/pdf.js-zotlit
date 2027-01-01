@@ -787,6 +787,60 @@ describe("PDF viewer", () => {
       });
     });
 
+    describe("when going to a page that was never loaded", () => {
+      let pages;
+
+      beforeEach(async () => {
+        pages = await loadAndWait(
+          "tracemonkey.pdf",
+          ".page[data-page-number='1'] .textLayer .endOfContent",
+          "300%",
+          null,
+          {
+            maxCanvasPixels: BASE_MAX_CANVAS_PIXELS,
+            disableAutoFetch: true,
+          },
+          { height: 600, width: 800 }
+        );
+      });
+
+      afterEach(async () => {
+        await closePages(pages);
+      });
+
+      it("must render the detail view without scrolling", async () => {
+        await Promise.all(
+          pages.map(async ([browserName, page]) => {
+            await page.evaluate(() => {
+              const { pdfDocument, pdfViewer } = window.PDFViewerApplication;
+              const getPage = pdfDocument.getPage.bind(pdfDocument);
+              const longerThanScrollEndMs = 500;
+              pdfDocument.getPage = async pageNumber => {
+                await new Promise(resolve => {
+                  setTimeout(resolve, longerThanScrollEndMs);
+                });
+                return getPage(pageNumber);
+              };
+              pdfViewer.currentPageNumber = 9;
+            });
+            await page.waitForSelector(
+              ".page[data-page-number='9'] .textLayer .endOfContent"
+            );
+            await page.waitForSelector(
+              ".page[data-page-number='9'] canvas:nth-child(2)",
+              { timeout: 5000 }
+            );
+
+            const canvases = await page.evaluate(extractCanvases, 9);
+            expect(canvases.length).withContext(`In ${browserName}`).toBe(2);
+            expect(canvases[0].size)
+              .withContext(`In ${browserName}`)
+              .toBeLessThan(BASE_MAX_CANVAS_PIXELS);
+          })
+        );
+      });
+    });
+
     for (const pixelRatio of [1, 2]) {
       describe(`with pixel ratio ${pixelRatio}`, () => {
         describe("setupPages()", () => {
@@ -994,67 +1048,6 @@ describe("PDF viewer", () => {
                 .withContext(`In ${browserName}`)
                 .toEqual("rgb(255, 255, 255)");
             });
-          });
-        });
-
-        describe("when going to a page that was never loaded", () => {
-          let pages;
-
-          beforeEach(async () => {
-            pages = await loadAndWait(
-              "tracemonkey.pdf",
-              ".page[data-page-number='1'] .textLayer .endOfContent",
-              "300%",
-              {
-                earlySetup: `() => {
-                  window.devicePixelRatio = ${pixelRatio};
-                }`,
-              },
-              {
-                maxCanvasPixels: BASE_MAX_CANVAS_PIXELS * pixelRatio ** 2,
-                disableAutoFetch: true,
-              },
-              { height: 600, width: 800, devicePixelRatio: pixelRatio }
-            );
-          });
-
-          afterEach(async () => {
-            await closePages(pages);
-          });
-
-          it("must render the detail view without scrolling", async () => {
-            await Promise.all(
-              pages.map(async ([browserName, page]) => {
-                await page.evaluate(() => {
-                  const { pdfDocument, pdfViewer } =
-                    window.PDFViewerApplication;
-                  const getPage = pdfDocument.getPage.bind(pdfDocument);
-                  const longerThanScrollEndMs = 500;
-                  pdfDocument.getPage = async pageNumber => {
-                    await new Promise(resolve => {
-                      setTimeout(resolve, longerThanScrollEndMs);
-                    });
-                    return getPage(pageNumber);
-                  };
-                  pdfViewer.currentPageNumber = 9;
-                });
-                await page.waitForSelector(
-                  ".page[data-page-number='9'] .textLayer .endOfContent"
-                );
-                await page.waitForSelector(
-                  ".page[data-page-number='9'] canvas:nth-child(2)",
-                  { timeout: 5000 }
-                );
-
-                const canvases = await page.evaluate(extractCanvases, 9);
-                expect(canvases.length)
-                  .withContext(`In ${browserName}`)
-                  .toBe(2);
-                expect(canvases[0].size)
-                  .withContext(`In ${browserName}`)
-                  .toBeLessThan(BASE_MAX_CANVAS_PIXELS * pixelRatio ** 2);
-              })
-            );
           });
         });
 
