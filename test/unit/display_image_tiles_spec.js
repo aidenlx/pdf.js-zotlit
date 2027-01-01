@@ -467,8 +467,8 @@ describe("display image_tiles", function () {
 
   describe("ImageTileStore", function () {
     const image = { imageKey: "7R", width: 4096, height: 4096 };
-    const at = (x, y) => [
-      { image, transform: [4096, 0, 0, -4096, -x, 4096 - y] },
+    const at = (x, y, picture = image) => [
+      { image: picture, transform: [4096, 0, 0, -4096, -x, 4096 - y] },
     ];
     const canvas = {
       clip: [0, 0, 200, 200],
@@ -546,6 +546,23 @@ describe("display image_tiles", function () {
         [2, 0],
       ]);
       expect(closed).toEqual([[1, 0]]);
+    });
+
+    it("keeps the detail of the last image drawn at page size", async function () {
+      const { store, requests, closed } = createStore({
+        documentPixels: 205e3,
+      });
+      const detail = at(10, 10);
+      const page = [{ image, transform: [1024, 0, 0, -1024, 0, 1024] }];
+      const other = at(258, 10, { ...image, imageKey: "8R" });
+      const next = at(514, 10, { ...image, imageKey: "9R" });
+      for (const uses of [detail, page, other, page, next, detail]) {
+        const draw = new ImageTileDraw(store, { pageIndex: 0 });
+        await prepare(draw, 5, uses);
+        draw.close();
+      }
+      expect(closed).toEqual([[1, 0]]);
+      expect(requests.length).toEqual(4);
     });
 
     it("keeps the tiles that a draw still has to paint", async function () {
