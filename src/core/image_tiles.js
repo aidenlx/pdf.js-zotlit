@@ -52,6 +52,7 @@ import { readPixelRows } from "./image_rows.js";
 
 const PAUSE_INTERVAL_MS = 100;
 const SMOOTHING_MARGIN_ROWS = 4;
+const JPEG_CANVAS_OPTIONS = { willReadFrequently: true };
 
 function createPause(isCancelled) {
   let last = performance.now();
@@ -532,7 +533,7 @@ async function tryDecodeInBrowser(pdfImage, areas, limits, onArea) {
   try {
     try {
       decoded = new OffscreenCanvas(stored.width, stored.height);
-      const ctx = decoded.getContext("2d");
+      const ctx = decoded.getContext("2d", JPEG_CANVAS_OPTIONS);
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(frame, 0, 0, stored.width, stored.height);
     } finally {
@@ -551,10 +552,10 @@ async function tryDecodeInBrowser(pdfImage, areas, limits, onArea) {
   }
 }
 
-function renderBitmap(width, height, draw) {
+function renderBitmap(width, height, draw, contextOptions) {
   const canvas = new OffscreenCanvas(width, height);
   try {
-    draw(canvas.getContext("2d"));
+    draw(canvas.getContext("2d", contextOptions));
     return canvas.transferToImageBitmap();
   } finally {
     canvas.width = canvas.height = 0;
@@ -564,11 +565,16 @@ function renderBitmap(width, height, draw) {
 function drawArea(decoded, pdfImage, { power, step, x, y, width, height }) {
   const size = sizeAt(pdfImage, power);
   const stored = getStoredSize({ width, height }, step);
-  return renderBitmap(stored.width, stored.height, ctx => {
-    ctx.imageSmoothingQuality = "high";
-    ctx.scale(stored.width / width, stored.height / height);
-    ctx.drawImage(decoded, -x, -y, size.width, size.height);
-  });
+  return renderBitmap(
+    stored.width,
+    stored.height,
+    ctx => {
+      ctx.imageSmoothingQuality = "high";
+      ctx.scale(stored.width / width, stored.height / height);
+      ctx.drawImage(decoded, -x, -y, size.width, size.height);
+    },
+    JPEG_CANVAS_OPTIONS
+  );
 }
 
 function toBitmap(data, width, height) {
