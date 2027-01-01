@@ -566,17 +566,58 @@ describe("display image_tiles", function () {
       expect(requests.length).toEqual(4);
     });
 
-    async function cachePageTile(store) {
+    const pageAt = size => [{ image, transform: [size, 0, 0, -size, 0, size] }];
+
+    async function cachePageTiles(store, size = 2048) {
       const page = new ImageTileDraw(store, { pageIndex: 0 });
-      await prepare(page, 0, [
-        { image, transform: [2048, 0, 0, -2048, 0, 2048] },
-      ]);
+      await prepare(page, 0, pageAt(size));
       page.close();
     }
 
+    it("zooms out with all four cached tiles at twice the density", async () => {
+      const { store, requests } = createStore();
+      await cachePageTiles(store, 1536);
+      expect(requests).toEqual([
+        [0, 0],
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ]);
+      requests.length = 0;
+      const draw = new ImageTileDraw(store, { pageIndex: 0 });
+      await prepare(draw, 1, pageAt(1024));
+      expect(requests).toEqual([]);
+      expect(draw.getUses(1)[0].tiles.map(getReductionFactor)).toEqual([
+        2, 2, 2, 2,
+      ]);
+      draw.close();
+    });
+
+    it("skips incomplete or over-budget tiles on zoom out", async () => {
+      for (const [size, readRows, limits] of [
+        [2048, undefined, {}],
+        [1536, 10, {}],
+        [1536, undefined, { picturePixels: 260e3 }],
+        [1536, undefined, { pagePixels: 520e3 }],
+        [1536, undefined, { documentPixels: 260e3 }],
+      ]) {
+        const { store, requests } = createStore({}, image, readRows);
+        const page = new ImageTileDraw(store, { pageIndex: 0 });
+        await prepare(page, 0, pageAt(size));
+        Object.assign(store.limits, limits);
+        requests.length = 0;
+        const draw = new ImageTileDraw(store, { pageIndex: 0 });
+        await prepare(draw, 1, pageAt(1024));
+        expect(requests).toEqual([[0, 0]]);
+        expect(draw.getUses(1)[0].tiles.map(getReductionFactor)).toEqual([4]);
+        draw.close();
+        page.close();
+      }
+    });
+
     it("reuses the page outside the focus and sharpens it on pan", async function () {
       const { store, requests } = createStore();
-      await cachePageTile(store);
+      await cachePageTiles(store);
       requests.length = 0;
 
       const left = new ImageTileDraw(store, {
@@ -610,7 +651,7 @@ describe("display image_tiles", function () {
       const pagePixels = 10 * 260 ** 2;
       for (const readRows of [undefined, 10]) {
         const { store } = createStore({ pagePixels }, image, readRows);
-        await cachePageTile(store);
+        await cachePageTiles(store);
         const draw = new ImageTileDraw(store, {
           pageIndex: 0,
           focus: [0, 0, 100, 100],
@@ -945,29 +986,36 @@ describe("display image_tiles", function () {
 
     it("paints the same as from the whole JPEG", async function () {
       const data = createPdf(PLACED, IMAGES, [await createJpeg()]);
-      const reduced = await openPage(data.slice(), {
-        imageReduction: { minPixels: 100 },
-      });
-      const whole = await openPage(data, {});
+      const whole = await openPage(data.slice(), {});
       for (const [scale, power, maxMean] of [
         [1, 0, 1],
         [0.12, 1, 4],
         [0.06, 2, 4],
       ]) {
-        const a = await reduced.render({ scale });
-        const b = await whole.render({ scale });
-        let sum = 0;
-        for (let i = 0, ii = a.data.length; i < ii; i++) {
-          sum += Math.abs(a.data[i] - b.data[i]);
-        }
-        expect(sum / a.data.length)
-          .withContext(scale)
-          .toBeLessThan(maxMean);
+        const reduced = await openPage(data.slice(), {
+          imageReduction: { minPixels: 100 },
+        });
+        const checkPixels = async (size, limit) => {
+          const a = await reduced.render({ scale: size });
+          const b = await whole.render({ scale: size });
+          let sum = 0;
+          for (let i = 0, ii = a.data.length; i < ii; i++) {
+            sum += Math.abs(a.data[i] - b.data[i]);
+          }
+          expect(sum / a.data.length)
+            .withContext(size)
+            .toBeLessThan(limit);
+        };
+        await checkPixels(scale, maxMean);
         expect(reduced.takeRequests().map(request => request.power)).toEqual([
           power,
         ]);
+        if (power === 1) {
+          await checkPixels(0.06, 4);
+          expect(reduced.takeRequests()).toEqual([]);
+        }
+        await reduced.loadingTask.destroy();
       }
-      await reduced.loadingTask.destroy();
       await whole.loadingTask.destroy();
     });
 
