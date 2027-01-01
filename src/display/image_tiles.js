@@ -133,6 +133,9 @@ function overlap(box1, box2) {
   return x0 < x1 && y0 < y1 ? [x0, y0, x1, y1] : null;
 }
 
+const overlapAll = (boxes, other) =>
+  boxes.map(box => overlap(box, other)).filter(box => box);
+
 function* getTilesOf([x0, y0, x1, y1], { power, step }) {
   const side = TILE_SIZE * 2 ** power;
   for (let row = Math.floor(y0 / side); row * side < y1; row++) {
@@ -227,7 +230,7 @@ function chooseTiles(
       return tiles;
     }
     if (newPixels === 1) {
-      return null;
+      break;
     }
   }
   return null;
@@ -247,7 +250,7 @@ function tryCoverWithCharged(image, boxes, charged) {
   let left = boxes;
   for (const tile of charged) {
     const tileBox = getTileBox(tile, image);
-    const pieces = left.map(box => overlap(box, tileBox)).filter(box => box);
+    const pieces = overlapAll(left, tileBox);
     if (pieces.length > 0) {
       tiles.push({ ...tile, boxes: pieces });
       left = left.flatMap(box => cutOut(box, tileBox));
@@ -266,11 +269,10 @@ function coverPart(
   const tiles = [];
   let newPixels = 0;
   const add = (tile, boxes) => {
-    const tileLevel = getLevel(tile);
     const sharpEnough = charged.filter(
-      other => getLevel(other) <= Math.max(tileLevel, sharpLevel)
+      other => getLevel(other) <= Math.max(getLevel(tile), sharpLevel)
     );
-    const drawn = boxes.map(box => overlap(box, part)).filter(box => box);
+    const drawn = overlapAll(boxes, part);
     const covering = tryCoverWithCharged(image, drawn, sharpEnough);
     if (covering) {
       tiles.push(...covering);
@@ -557,8 +559,7 @@ class ImageTileDraw {
           (tile1, tile2) => getLevel(tile1) - getLevel(tile2)
         ),
       }) ?? [];
-    for (const { power, step, column, row } of tiles) {
-      const tile = { power, step, column, row };
+    for (const tile of tiles) {
       const key = getKey(image.imageKey, tile);
       if (!charged.has(key)) {
         charged.set(key, tile);
@@ -575,7 +576,7 @@ class ImageTileDraw {
     }));
     for (const { boxes, ...tile } of tiles) {
       const ownSoftness = getSoftness(tile, density);
-      const painted = boxes.map(box => overlap(box, part)).filter(box => box);
+      const painted = overlapAll(boxes, part);
       if (painted.some(box => overlap(box, focus))) {
         softness.inFocus = Math.min(softness.inFocus, ownSoftness);
       }
@@ -724,9 +725,7 @@ class ImageTileDraw {
         image.width,
         (rect.y + readRows) * 2 ** source.power,
       ];
-      const readBoxes = boxes
-        .map(box => overlap(box, readBox))
-        .filter(box => box);
+      const readBoxes = overlapAll(boxes, readBox);
       if (readBoxes.some(box => overlap(box, part))) {
         return { ...source, boxes: readBoxes, rect, imgData };
       }
