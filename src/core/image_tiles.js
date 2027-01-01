@@ -729,7 +729,9 @@ async function decodeWholeJpeg(pdfImage, tiles, limits) {
   ) {
     return null;
   }
-  const resize = reduced.width * reduced.height > limits.picturePixels;
+  const resize =
+    reduced.width * reduced.height > limits.picturePixels ||
+    (power > 0 && !(await JpegStream.canReduceInImageDecoder));
   const frame = await image.getTransferableImage(drawWidth, drawHeight, power, {
     ...stored,
     resize,

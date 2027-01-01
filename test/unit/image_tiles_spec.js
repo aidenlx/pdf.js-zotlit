@@ -398,28 +398,37 @@ describe("image_tiles", function () {
       if (!(await globalThis.ImageDecoder?.isTypeSupported("image/jpeg"))) {
         pending("There is no JPEG ImageDecoder.");
       }
-      const received = [];
       const resize = spyOn(globalThis, "createImageBitmap").and.callThrough();
-      const previous = Object.getOwnPropertyDescriptor(
-        JpegStream,
-        "canUseImageDecoder"
-      );
-      shadow(JpegStream, "canUseImageDecoder", Promise.resolve(true));
+      const { canUseImageDecoder, canReduceInImageDecoder } =
+        Object.getOwnPropertyDescriptors(JpegStream);
       try {
-        await request({
-          tiles: [{ power: 1, step: 0, column: 0, row: 0 }],
-          onTile({ bitmap, ...tile }) {
-            received.push(tile);
-            bitmap.close();
-          },
-        });
+        shadow(JpegStream, "canUseImageDecoder", Promise.resolve(true));
+        for (const canReduce of [true, false]) {
+          shadow(
+            JpegStream,
+            "canReduceInImageDecoder",
+            Promise.resolve(canReduce)
+          );
+          resize.calls.reset();
+          const received = [];
+          await request({
+            tiles: [{ power: 1, step: 0, column: 0, row: 0 }],
+            onTile({ bitmap, ...tile }) {
+              received.push(tile);
+              bitmap.close();
+            },
+          });
+          expect(received).toEqual([
+            { whole: true, power: 1, step: 0, width: 151, height: 130 },
+          ]);
+          expect(resize).toHaveBeenCalledTimes(canReduce ? 0 : 1);
+        }
       } finally {
-        Object.defineProperty(JpegStream, "canUseImageDecoder", previous);
+        Object.defineProperties(JpegStream, {
+          canUseImageDecoder,
+          canReduceInImageDecoder,
+        });
       }
-      expect(received).toEqual([
-        { whole: true, power: 1, step: 0, width: 151, height: 130 },
-      ]);
-      expect(resize).not.toHaveBeenCalled();
     });
 
     async function checkTiles({ tiles = grid, ...params } = {}) {
