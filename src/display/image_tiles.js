@@ -744,6 +744,10 @@ class ImageTileDraw {
     return this.#store.limits.picturePixels;
   }
 
+  get imageTilePixelLimit() {
+    return this.#chargedPixels > 0 ? this.#store.limits.picturePixels : null;
+  }
+
   /**
    * @param {number} opIdx
    * @returns {Array<object>} The `uses` of `prepare`, each with the drawn

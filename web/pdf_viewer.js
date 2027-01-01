@@ -2215,7 +2215,8 @@ class PDFViewer {
       this._pages,
       scrollAhead,
       preRenderExtra,
-      ignoreDetailViews
+      ignoreDetailViews,
+      this.#scrollTimeoutId !== null && this.#scaleTimeoutId === null
     );
 
     if (pageView) {
