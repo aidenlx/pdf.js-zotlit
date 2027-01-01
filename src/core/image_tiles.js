@@ -427,11 +427,13 @@ const sizeAt = ({ drawWidth, drawHeight }, power) => ({
 });
 
 function getDecoderPower(pdfImage, power) {
+  if (pdfImage.mask || pdfImage.smask) {
+    return 0;
+  }
   let limit = 0;
   if (pdfImage.image instanceof JpegStream) {
-    const needsFullSizeSamples = !!(pdfImage.mask || pdfImage.smask);
-    limit = needsFullSizeSamples ? 0 : 3;
-  } else if (pdfImage.jpxDecoderOptions && !Array.isArray(pdfImage.mask)) {
+    limit = 3;
+  } else if (pdfImage.jpxDecoderOptions) {
     const { stream } = pdfImage.image;
     limit =
       JpxImage.getDecompositionLevels(stream) -
@@ -487,15 +489,14 @@ function getUnion(rects) {
 async function decodeRows(pdfImage, areas, { pause, scanLines }, onArea) {
   const powers = areas.map(({ power }) => power);
   const power = getDecoderPower(pdfImage, Math.min(...powers));
-  const gridPower = pdfImage.mask || pdfImage.smask ? 0 : power;
-  const grid = sizeAt(pdfImage, gridPower);
+  const grid = sizeAt(pdfImage, power);
   const rect = getUnion(
     areas.map(
-      area => new AreaReducer(area, 2 ** (area.power - gridPower), grid).rect
+      area => new AreaReducer(area, 2 ** (area.power - power), grid).rect
     )
   );
   const rows = readPixelRows(pdfImage, { power, pause, scanLines }, grid, rect);
-  await reduceRows(rows, grid, gridPower, areas, onArea);
+  await reduceRows(rows, grid, power, areas, onArea);
 }
 
 async function tryDecodeInBrowser(pdfImage, areas, limits) {

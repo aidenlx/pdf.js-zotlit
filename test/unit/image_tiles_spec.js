@@ -653,6 +653,28 @@ describe("image_tiles", function () {
       });
     }
 
+    it("weighs JPEG 2000 colors by a soft mask", async function () {
+      const { xref, refs } = await openImages("perf_codecs_jpx.pdf");
+      const { dict } = xref.fetch(refs[0]);
+      const createImage = createRawImage({
+        createStream: () => xref.fetch(refs[0]),
+        Filter: Name.get("JPXDecode"),
+        Width: dict.get("Width"),
+        Height: dict.get("Height"),
+        smask() {
+          const stream = new Stream(new Uint8Array([64, 128, 192, 255]));
+          stream.dict = createDict({
+            Width: 2,
+            Height: 2,
+            BitsPerComponent: 8,
+            ColorSpace: Name.get("DeviceGray"),
+          });
+          return stream;
+        },
+      });
+      await checkAreas(createImage, { name: "masked JPX", powers: [0, 3] });
+    });
+
     it("lets the JPEG 2000 decoder reduce an image", async function () {
       const { xref, refs } = await openImages("perf_codecs_jpx.pdf");
       const { stream } = xref.fetch(refs[0]);
