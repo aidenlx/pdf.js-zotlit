@@ -322,7 +322,7 @@ class ImageTileStore {
   /** @type {Map<string, PromiseWithResolvers<void>>} */
   #loading = new Map();
 
-  #tilesByLastUse = new Map();
+  #imagesByLastUse = new Map();
 
   #pixels = 0;
 
@@ -349,18 +349,23 @@ class ImageTileStore {
     this.#loading.delete(key);
   }
 
-  get(key) {
-    return this.#tilesByLastUse.get(key)?.tile ?? null;
+  get(imageKey, source) {
+    const tiles = this.#imagesByLastUse.get(imageKey);
+    return tiles?.get(getKey(imageKey, source))?.tile ?? null;
   }
 
-  add(key, tile) {
-    const entry = this.#tilesByLastUse.get(key);
+  add(imageKey, key, tile) {
+    const tiles = this.#imagesByLastUse.getOrInsertComputed(
+      imageKey,
+      () => new Map()
+    );
+    const entry = tiles.get(key);
     if (entry) {
       entry.tile.bitmap?.close();
       entry.tile = tile;
       return;
     }
-    this.#tilesByLastUse.set(key, { tile, pins: 0 });
+    tiles.set(key, { tile, pins: 0 });
     this.#pixels += tile.width * tile.height;
   }
 
@@ -368,30 +373,42 @@ class ImageTileStore {
    * Keeps a tile until `unpin`.
    * @returns {boolean} Whether the store has it.
    */
-  pin(key) {
-    const entry = this.#tilesByLastUse.get(key);
+  pin(imageKey, key) {
+    const tiles = this.#imagesByLastUse.get(imageKey);
+    const entry = tiles?.get(key);
     if (!entry) {
       return false;
     }
     entry.pins++;
-    this.#tilesByLastUse.delete(key);
-    this.#tilesByLastUse.set(key, entry);
+    tiles.delete(key);
+    tiles.set(key, entry);
+    this.#imagesByLastUse.delete(imageKey);
+    this.#imagesByLastUse.set(imageKey, tiles);
     return true;
   }
 
-  unpin(key) {
-    this.#tilesByLastUse.get(key).pins--;
+  unpin(imageKey, key) {
+    this.#imagesByLastUse.get(imageKey).get(key).pins--;
   }
 
   trim(maxPixels = this.limits.documentPixels) {
-    for (const [key, { tile, pins }] of this.#tilesByLastUse) {
-      if (this.#pixels <= maxPixels) {
-        return;
-      }
-      if (pins === 0) {
+    if (this.#pixels <= maxPixels) {
+      return;
+    }
+    for (const [imageKey, tiles] of this.#imagesByLastUse) {
+      for (const [key, { tile, pins }] of tiles) {
+        if (pins > 0) {
+          continue;
+        }
         tile.bitmap?.close();
-        this.#tilesByLastUse.delete(key);
+        tiles.delete(key);
         this.#pixels -= tile.width * tile.height;
+        if (!tiles.size) {
+          this.#imagesByLastUse.delete(imageKey);
+        }
+        if (this.#pixels <= maxPixels) {
+          return;
+        }
       }
     }
   }
@@ -421,7 +438,7 @@ class ImageTileDraw {
 
   #pageIndex;
 
-  #pinned = new Set();
+  #pinned = new Map();
 
   #chargedPixels = 0;
 
@@ -472,7 +489,7 @@ class ImageTileDraw {
     for (const { image, tiles } of operator.uses) {
       for (const tile of tiles) {
         const key = getKey(image.imageKey, tile);
-        if (!this.#pin(key)) {
+        if (!this.#pin(image.imageKey, key)) {
           missing
             .getOrInsertComputed(image.imageKey, () => new Map())
             .set(key, {
@@ -496,9 +513,9 @@ class ImageTileDraw {
     return operator.isReady;
   }
 
-  #pin(key) {
-    if (!this.#pinned.has(key) && this.#store.pin(key)) {
-      this.#pinned.add(key);
+  #pin(imageKey, key) {
+    if (!this.#pinned.has(key) && this.#store.pin(imageKey, key)) {
+      this.#pinned.set(key, imageKey);
     }
     return this.#pinned.has(key);
   }
@@ -604,7 +621,7 @@ class ImageTileDraw {
       if (loaded) {
         others.push(
           loaded.then(() =>
-            this.#closed || this.#pin(key) ? null : [key, tile]
+            this.#closed || this.#pin(imageKey, key) ? null : [key, tile]
           )
         );
       } else {
@@ -643,9 +660,9 @@ class ImageTileDraw {
           break;
         }
         const key = getKey(imageKey, value);
-        this.#store.add(key, value);
+        this.#store.add(imageKey, key, value);
         if (!this.#closed) {
-          this.#pin(key);
+          this.#pin(imageKey, key);
         }
         this.#store.endLoading(key);
         tilesByKey.delete(key);
@@ -723,7 +740,7 @@ class ImageTileDraw {
 
   #getPixels({ image, part }, { boxes, ...tile }) {
     for (const source of getSourcesOf(tile, image)) {
-      const imgData = this.#store.get(getKey(image.imageKey, source));
+      const imgData = this.#store.get(image.imageKey, source);
       if (!imgData) {
         continue;
       }
@@ -756,8 +773,8 @@ class ImageTileDraw {
   }
 
   #release() {
-    for (const key of this.#pinned) {
-      this.#store.unpin(key);
+    for (const [key, imageKey] of this.#pinned) {
+      this.#store.unpin(imageKey, key);
     }
     this.#pinned.clear();
     this.#operator = null;
