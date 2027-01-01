@@ -566,19 +566,32 @@ class ImageTileDraw {
       image.imageKey,
       () => new Map()
     );
-    const { picturePixels, pagePixels } = this.#store.limits;
+    const { picturePixels, pagePixels, documentPixels } = this.#store.limits;
     const left = pagePixels - this.#chargedPixels;
-    const tiles =
+    const maxPixels = Math.min(picturePixels, left / 2);
+    let tiles =
       chooseTiles(image, {
         density,
         part,
         focus,
-        maxPixels: Math.min(picturePixels, left / 2),
+        maxPixels,
         charged: [...charged.values()].sort(
           (tile1, tile2) => getLevel(tile1) - getLevel(tile2)
         ),
       }) ?? [];
-    if (focus && overlap(part, focus)) {
+    if (
+      !focus &&
+      !charged.size &&
+      tiles[0]?.power > 0 &&
+      tiles.some(tile => !this.#store.get(image.imageKey, tile))
+    ) {
+      tiles = this.#reuseOnZoomOut(
+        image,
+        part,
+        tiles,
+        Math.min(maxPixels, documentPixels)
+      );
+    } else if (focus && overlap(part, focus)) {
       for (const [i, tile] of tiles.entries()) {
         if (
           !tile.boxes.some(box => overlap(box, focus)) &&
@@ -596,6 +609,24 @@ class ImageTileDraw {
       }
     }
     return tiles;
+  }
+
+  #reuseOnZoomOut(image, part, tiles, maxPixels) {
+    const { power, step } = tiles[0];
+    const denser = [];
+    let pixels = 0;
+    for (const tile of getTilesOf(part, { power: power - 1, step })) {
+      const cached = this.#store.get(image.imageKey, tile);
+      if (!cached || cached.readRows !== undefined) {
+        return tiles;
+      }
+      pixels += cached.width * cached.height;
+      if (pixels > maxPixels) {
+        return tiles;
+      }
+      denser.push({ ...tile, boxes: [getTileBox(tile, image)] });
+    }
+    return denser;
   }
 
   #reuseOutsideFocus(image, tile) {
