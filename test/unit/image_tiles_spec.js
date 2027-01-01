@@ -741,6 +741,7 @@ describe("image_tiles", function () {
         [pictureSize - 1, 0],
         [pictureSize, 1],
       ]) {
+        contexts.calls.reset();
         const bitmaps = [];
         try {
           await decodePicture(picturePixels, (_, { bitmap }) => {
@@ -748,6 +749,11 @@ describe("image_tiles", function () {
             expect(liveCanvases()).toBeLessThanOrEqual(calls);
           });
           expect(liveCanvases()).toEqual(0);
+          expect(contexts).toHaveBeenCalled();
+          for (const { returnValue } of contexts.calls.all()) {
+            const { willReadFrequently } = returnValue.getContextAttributes();
+            expect(willReadFrequently).toEqual(picturePixels === pictureSize);
+          }
           expect(bitmaps.length).toEqual(areas.length);
           for (const bitmap of bitmaps) {
             ctx.clearRect(0, 0, 1, 1);
