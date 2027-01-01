@@ -2012,9 +2012,7 @@ class PDFViewer {
     const newCacheSize = Math.max(DEFAULT_CACHE_SIZE, 2 * numVisiblePages + 1);
     this.#buffer.resize(newCacheSize, visible.ids);
 
-    for (const { view, visibleArea } of visiblePages) {
-      view.updateVisibleArea(visibleArea);
-    }
+    this.#updateVisibleAreas(visible);
     for (const view of this.#buffer) {
       if (!visible.ids.has(view.id)) {
         view.updateVisibleArea(null);
@@ -2164,6 +2162,18 @@ class PDFViewer {
     }
   }
 
+  #updateVisibleAreas({ views }) {
+    for (const { view, visibleArea } of views) {
+      view.updateVisibleArea(visibleArea);
+    }
+  }
+
+  #refreshVisiblePagesAfterDrawing() {
+    const visiblePages = this._getVisiblePages();
+    this.#updateVisibleAreas(visiblePages);
+    return visiblePages;
+  }
+
   #getScrollAhead(visible) {
     if (visible.first?.id === 1) {
       return true;
@@ -2180,7 +2190,8 @@ class PDFViewer {
   }
 
   forceRendering(currentlyVisiblePages) {
-    const visiblePages = currentlyVisiblePages || this._getVisiblePages();
+    const visiblePages =
+      currentlyVisiblePages || this.#refreshVisiblePagesAfterDrawing();
     const scrollAhead = this.#getScrollAhead(visiblePages);
     const preRenderExtra =
       this._spreadMode !== SpreadMode.NONE &&
