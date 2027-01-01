@@ -2642,6 +2642,12 @@ class PDFViewer {
     this.#setScale(newScale, { noScroll: false, drawingDelay, origin, pan });
   }
 
+  finishZoom() {
+    if (this.#scaleTimeoutId !== null) {
+      this.refresh();
+    }
+  }
+
   /**
    * Increase the current zoom level one, or more, times.
    * @param {ChangeScaleOptions} [options]

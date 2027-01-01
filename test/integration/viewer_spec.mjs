@@ -266,6 +266,29 @@ describe("PDF viewer", () => {
         await closePages(pages);
       });
 
+      it("finishes a delayed zoom immediately and only once", async () => {
+        await Promise.all(
+          pages.map(async ([browserName, page]) => {
+            const counts = await page.evaluate(() => {
+              const { eventBus, pdfViewer } = window.PDFViewerApplication;
+              let renders = 0;
+              eventBus.on("pagerendered", ({ pageNumber }) => {
+                if (pageNumber === 1) {
+                  renders++;
+                }
+              });
+              pdfViewer.increaseScale({ drawingDelay: 400 });
+              const before = renders;
+              pdfViewer.finishZoom();
+              const after = renders;
+              pdfViewer.finishZoom();
+              return [before, after, renders];
+            });
+            expect(counts).withContext(`In ${browserName}`).toEqual([0, 1, 1]);
+          })
+        );
+      });
+
       it("respects drawing delay when zooming out", async () => {
         await Promise.all(
           pages.map(async ([browserName, page]) => {
