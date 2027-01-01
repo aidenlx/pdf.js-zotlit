@@ -18,6 +18,7 @@ import {
   getReduction,
   getStoredSize,
   getTileRect,
+  TILE_SIZE,
 } from "../shared/image_tiles.js";
 import { DNLMarkerError } from "./jpg.js";
 import { JpegStream } from "./jpeg_stream.js";
@@ -500,17 +501,26 @@ async function decodeRows(pdfImage, areas, { pause, scanLines }, onArea) {
   await reduceRows(rows, grid, power, areas, onArea);
 }
 
+function isPlainJpeg({ image, smask, mask, needsDecode, colorSpace }) {
+  return (
+    image instanceof JpegStream &&
+    !smask &&
+    !mask &&
+    !needsDecode &&
+    ["DeviceGray", "DeviceRGB"].includes(colorSpace?.name)
+  );
+}
+
+function drawFrame(ctx, frame, { width, height }) {
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(frame, 0, 0, width, height);
+}
+
 async function tryDecodeInBrowser(pdfImage, areas, limits, onArea) {
-  const { image, colorSpace, drawWidth, drawHeight } = pdfImage;
-  if (
-    !(image instanceof JpegStream) ||
-    pdfImage.smask ||
-    pdfImage.mask ||
-    pdfImage.needsDecode ||
-    !["DeviceGray", "DeviceRGB"].includes(colorSpace?.name)
-  ) {
+  if (!isPlainJpeg(pdfImage)) {
     return false;
   }
+  const { image, drawWidth, drawHeight } = pdfImage;
   const maxPixels = Math.min(limits.browserJpegPixels, limits.picturePixels);
   const power = Math.min(...areas.map(area => area.power));
   const step = Math.min(
@@ -533,9 +543,7 @@ async function tryDecodeInBrowser(pdfImage, areas, limits, onArea) {
   try {
     try {
       decoded = new OffscreenCanvas(stored.width, stored.height);
-      const ctx = decoded.getContext("2d", JPEG_CANVAS_OPTIONS);
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(frame, 0, 0, stored.width, stored.height);
+      drawFrame(decoded.getContext("2d", JPEG_CANVAS_OPTIONS), frame, stored);
     } finally {
       frame.close();
     }
@@ -700,14 +708,55 @@ async function decodeReducedImage(params, { area }, options) {
   return imgData;
 }
 
+async function decodeWholeJpeg(pdfImage, tiles, limits) {
+  const { image, drawWidth, drawHeight } = pdfImage;
+  if (
+    !tiles.length ||
+    !isPlainJpeg(pdfImage) ||
+    drawWidth * drawHeight > limits.browserJpegPixels
+  ) {
+    return null;
+  }
+  const { power, step } = tiles[0];
+  const reduced = sizeAt(pdfImage, power);
+  const columns = Math.ceil(reduced.width / TILE_SIZE);
+  const rows = Math.ceil(reduced.height / TILE_SIZE);
+  const stored = getStoredSize(reduced, step);
+  if (
+    tiles.length !== columns * rows ||
+    tiles.some(tile => tile.power !== power || tile.step !== step) ||
+    stored.width * stored.height > limits.picturePixels
+  ) {
+    return null;
+  }
+  const resize = reduced.width * reduced.height > limits.picturePixels;
+  const frame = await image.getTransferableImage(drawWidth, drawHeight, power, {
+    ...stored,
+    resize,
+  });
+  if (!frame || resize) {
+    return frame;
+  }
+  try {
+    return renderBitmap(
+      stored.width,
+      stored.height,
+      ctx => drawFrame(ctx, frame, stored),
+      JPEG_CANVAS_OPTIONS
+    );
+  } finally {
+    frame.close();
+  }
+}
+
 /**
  * Decodes tiles of an image.
  * @param {object} params
  * @param {() => Promise<object>} params.fetchImage - Gives new parameters for
  *   `PDFImage.buildImage`, since the data can only be read once.
- * @param {Array<TileKey>} params.tiles
- * @param {(tile: object) => Promise<void>} params.onTile - Called with the key
- *   and the pixels of each tile.
+ * @param {Array<TileKey>} params.tiles - Distinct keys from the display grid.
+ * @param {(tile: object) => Promise<void>} params.onTile - Receives each tile
+ *   or one bitmap with `whole` set for the complete grid.
  * @param {() => boolean} [params.isCancelled]
  * @param {object} params.options - The options of the evaluator.
  */
@@ -719,7 +768,29 @@ async function decodeTiles({
   options,
 }) {
   const createImage = async () => openImage(await fetchImage());
-  const { drawWidth, drawHeight } = await createImage();
+  const pdfImage = await createImage();
+  const { drawWidth, drawHeight } = pdfImage;
+  if (options.isOffscreenCanvasSupported) {
+    const bitmap = await decodeWholeJpeg(
+      pdfImage,
+      tiles,
+      options.imageReduction
+    );
+    if (bitmap) {
+      const { power, step } = tiles[0];
+      const { width, height } = bitmap;
+      try {
+        if (isCancelled?.()) {
+          throw new AbortException("The decoding of an image was cancelled.");
+        }
+        await onTile({ whole: true, power, step, width, height, bitmap });
+        return;
+      } catch (reason) {
+        bitmap.close();
+        throw reason;
+      }
+    }
+  }
   await decodeAreas({
     createImage,
     areas: tiles.map(tile => ({

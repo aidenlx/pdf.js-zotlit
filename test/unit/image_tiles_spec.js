@@ -13,6 +13,8 @@
  * limitations under the License.
  */
 
+import { AbortException, isNodeJS, shadow } from "../../src/shared/util.js";
+import { decodeAreas, decodeTiles } from "../../src/core/image_tiles.js";
 import {
   DefaultBinaryDataFactory,
   DefaultFileReaderFactory,
@@ -27,9 +29,7 @@ import {
   LocalColorSpaceCache,
 } from "../../src/core/image_utils.js";
 import { BaseStream } from "../../src/core/base_stream.js";
-import { decodeAreas } from "../../src/core/image_tiles.js";
 import { FlateStream } from "../../src/core/flate_stream.js";
-import { isNodeJS } from "../../src/shared/util.js";
 import { JpegStream } from "../../src/core/jpeg_stream.js";
 import { JpxImage } from "../../src/core/jpx.js";
 import { LocalPdfManager } from "../../src/core/pdf_manager.js";
@@ -93,14 +93,18 @@ function filterPngRows(bytes, rowBytes, pixBytes) {
   return out;
 }
 
-function openImage(xref, image) {
-  const params = {
+function imageParams(xref, image) {
+  return {
     xref,
     image,
     pdfFunctionFactory: new PDFFunctionFactory({ xref }),
     globalColorSpaceCache: new GlobalColorSpaceCache(),
     localColorSpaceCache: new LocalColorSpaceCache(),
   };
+}
+
+function openImage(xref, image) {
+  const params = imageParams(xref, image);
   return image.dict.get("IM", "ImageMask")
     ? new PDFImage({ ...params, isMask: true })
     : PDFImage.buildImage(params);
@@ -318,6 +322,163 @@ async function checkReducedParts(
 }
 
 describe("image_tiles", function () {
+  describe("decodeTiles", function () {
+    const grid = [
+      { power: 0, step: 1, column: 1, row: 0 },
+      { power: 0, step: 1, column: 0, row: 0 },
+      { power: 0, step: 1, column: 0, row: 1 },
+      { power: 0, step: 1, column: 1, row: 1 },
+    ];
+    const browserJpegPixels = 301 * 259;
+    const picturePixels = 283 * 243;
+    let bytes;
+
+    beforeEach(async function () {
+      if (isNodeJS) {
+        pending("There is no OffscreenCanvas.");
+      }
+      if (!bytes) {
+        const canvas = new OffscreenCanvas(301, 259);
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "red";
+        ctx.fillRect(0, 0, 301, 259);
+        const blob = await canvas.convertToBlob({ type: "image/jpeg" });
+        bytes = new Uint8Array(await blob.arrayBuffer());
+      }
+    });
+
+    function request({
+      tiles = grid,
+      data = bytes,
+      entries,
+      limits,
+      onTile,
+      isCancelled,
+    }) {
+      const xref = new XRefMock();
+      return decodeTiles({
+        fetchImage() {
+          const image = new JpegStream(new Stream(data));
+          image.dict = createDict({
+            Width: 301,
+            Height: 259,
+            BitsPerComponent: 8,
+            ColorSpace: Name.get("DeviceRGB"),
+            ...entries,
+          });
+          return imageParams(xref, image);
+        },
+        tiles,
+        onTile,
+        isCancelled,
+        options: {
+          isOffscreenCanvasSupported: true,
+          imageReduction: { browserJpegPixels, picturePixels, ...limits },
+        },
+      });
+    }
+
+    it("sends one resized bitmap for the complete JPEG grid", async () => {
+      const received = [];
+      await request({
+        onTile({ bitmap, ...tile }) {
+          received.push(tile);
+          const ctx = new OffscreenCanvas(1, 1).getContext("2d");
+          ctx.drawImage(bitmap, -282, -242);
+          bitmap.close();
+          expect(ctx.getImageData(0, 0, 1, 1).data[0]).toBeGreaterThan(250);
+        },
+      });
+      expect(received).toEqual([
+        { whole: true, power: 0, step: 1, width: 283, height: 243 },
+      ]);
+    });
+
+    it("sends the browser's reduced JPEG as one bitmap", async () => {
+      if (!(await globalThis.ImageDecoder?.isTypeSupported("image/jpeg"))) {
+        pending("There is no JPEG ImageDecoder.");
+      }
+      const received = [];
+      const resize = spyOn(globalThis, "createImageBitmap").and.callThrough();
+      const previous = Object.getOwnPropertyDescriptor(
+        JpegStream,
+        "canUseImageDecoder"
+      );
+      shadow(JpegStream, "canUseImageDecoder", Promise.resolve(true));
+      try {
+        await request({
+          tiles: [{ power: 1, step: 0, column: 0, row: 0 }],
+          onTile({ bitmap, ...tile }) {
+            received.push(tile);
+            bitmap.close();
+          },
+        });
+      } finally {
+        Object.defineProperty(JpegStream, "canUseImageDecoder", previous);
+      }
+      expect(received).toEqual([
+        { whole: true, power: 1, step: 0, width: 151, height: 130 },
+      ]);
+      expect(resize).not.toHaveBeenCalled();
+    });
+
+    async function checkTiles({ tiles = grid, ...params } = {}) {
+      const received = [];
+      await request({
+        ...params,
+        tiles,
+        onTile({ bitmap, power, step, column, row }) {
+          received.push({ power, step, column, row });
+          bitmap.close();
+        },
+      });
+      expect(received).toEqual(jasmine.arrayWithExactContents(tiles));
+    }
+
+    it("keeps crops and mixed levels in tiles", async () => {
+      const crop = grid.slice(1);
+      await checkTiles({ tiles: crop });
+      await checkTiles({ tiles: [...crop, { ...grid[0], step: 2 }] });
+    });
+
+    it("avoids a whole decode outside either budget or for an incompatible JPEG", async () => {
+      const resize = spyOn(globalThis, "createImageBitmap").and.callThrough();
+      await checkTiles({
+        limits: { browserJpegPixels: browserJpegPixels - 1 },
+      });
+      await checkTiles({ limits: { picturePixels: picturePixels - 1 } });
+      await checkTiles({ entries: { Width: 300 } });
+      await checkTiles({ entries: { Mask: [0, 0, 0, 0, 0, 0] } });
+      await checkTiles({ entries: { Decode: [1, 0, 1, 0, 1, 0] } });
+      await checkTiles({ data: bytes.subarray(0, -2) });
+      expect(resize).not.toHaveBeenCalled();
+    });
+
+    it("falls back to tiles if resizing fails or returns the wrong size", async () => {
+      const wrong = await createImageBitmap(new ImageData(301, 259));
+      const resize = spyOn(globalThis, "createImageBitmap").and.resolveTo(
+        wrong
+      );
+      await checkTiles();
+      expect(wrong.width).toEqual(0);
+      resize.and.rejectWith(new Error("Resize failed"));
+      await checkTiles();
+    });
+
+    it("releases a bitmap cancelled during decoding", async () => {
+      const bitmap = await createImageBitmap(new ImageData(283, 243));
+      const resize = spyOn(globalThis, "createImageBitmap").and.resolveTo(
+        bitmap
+      );
+      const onTile = jasmine.createSpy("onTile");
+      await expectAsync(
+        request({ onTile, isCancelled: () => resize.calls.any() })
+      ).toBeRejectedWithError(AbortException);
+      expect(onTile).not.toHaveBeenCalled();
+      expect(bitmap.width).toEqual(0);
+    });
+  });
+
   describe("decodeAreas", function () {
     const width = 611,
       height = 1301;

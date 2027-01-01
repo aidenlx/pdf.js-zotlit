@@ -303,8 +303,13 @@ function coverPart(
 
 const MAX_QUEUED_TILES = 16;
 
-const getKey = (imageKey, { power, step, column, row }) =>
-  `${imageKey}_${power}_${step}_${column}_${row}`;
+const getWholeKey = (imageKey, { power, step }) =>
+  `${imageKey}_${power}_${step}_whole`;
+
+const getKey = (imageKey, tile) =>
+  tile.whole
+    ? getWholeKey(imageKey, tile)
+    : `${imageKey}_${tile.power}_${tile.step}_${tile.column}_${tile.row}`;
 
 /** Yields a tile, and then the ones that can replace it. */
 function* getSourcesOf(tile, { width, height }) {
@@ -319,7 +324,7 @@ function* getSourcesOf(tile, { width, height }) {
 }
 
 class ImageTileStore {
-  /** @type {Map<string, PromiseWithResolvers<void>>} */
+  /** @type {Map<string, Array<() => void>>} */
   #loading = new Map();
 
   #imagesByLastUse = new Map();
@@ -335,23 +340,31 @@ class ImageTileStore {
     this.limits = limits;
   }
 
-  /** @returns {Promise<void> | null} Settles when a draw has loaded it. */
-  whenLoaded(key) {
-    return this.#loading.get(key)?.promise ?? null;
-  }
-
-  startLoading(key) {
-    this.#loading.set(key, Promise.withResolvers());
+  waitForOrStartLoading(key, onLoaded) {
+    const waiting = this.#loading.get(key);
+    if (!waiting) {
+      this.#loading.set(key, []);
+      return null;
+    }
+    return new Promise(resolve => {
+      waiting.push(() => resolve(onLoaded()));
+    });
   }
 
   endLoading(key) {
-    this.#loading.get(key)?.resolve();
+    for (const onLoaded of this.#loading.get(key) ?? []) {
+      onLoaded();
+    }
     this.#loading.delete(key);
   }
 
   get(imageKey, source) {
     const tiles = this.#imagesByLastUse.get(imageKey);
-    return tiles?.get(getKey(imageKey, source))?.tile ?? null;
+    return (
+      tiles?.get(getKey(imageKey, source))?.tile ??
+      tiles?.get(getWholeKey(imageKey, source))?.tile ??
+      null
+    );
   }
 
   add(imageKey, key, tile) {
@@ -369,22 +382,14 @@ class ImageTileStore {
     this.#pixels += tile.width * tile.height;
   }
 
-  /**
-   * Keeps a tile until `unpin`.
-   * @returns {boolean} Whether the store has it.
-   */
   pin(imageKey, key) {
     const tiles = this.#imagesByLastUse.get(imageKey);
-    const entry = tiles?.get(key);
-    if (!entry) {
-      return false;
-    }
+    const entry = tiles.get(key);
     entry.pins++;
     tiles.delete(key);
     tiles.set(key, entry);
     this.#imagesByLastUse.delete(imageKey);
     this.#imagesByLastUse.set(imageKey, tiles);
-    return true;
   }
 
   unpin(imageKey, key) {
@@ -488,11 +493,10 @@ class ImageTileDraw {
     const missing = new Map();
     for (const { image, tiles } of operator.uses) {
       for (const tile of tiles) {
-        const key = getKey(image.imageKey, tile);
-        if (!this.#pin(image.imageKey, key)) {
+        if (!this.#pin(image.imageKey, tile)) {
           missing
             .getOrInsertComputed(image.imageKey, () => new Map())
-            .set(key, {
+            .set(getKey(image.imageKey, tile), {
               power: tile.power,
               step: tile.step,
               column: tile.column,
@@ -513,11 +517,17 @@ class ImageTileDraw {
     return operator.isReady;
   }
 
-  #pin(imageKey, key) {
-    if (!this.#pinned.has(key) && this.#store.pin(imageKey, key)) {
+  #pin(imageKey, source) {
+    const tile = this.#store.get(imageKey, source);
+    if (!tile) {
+      return false;
+    }
+    const key = getKey(imageKey, tile);
+    if (!this.#pinned.has(key)) {
+      this.#store.pin(imageKey, key);
       this.#pinned.set(key, imageKey);
     }
-    return this.#pinned.has(key);
+    return true;
   }
 
   #choose({ clip, offsetX, offsetY }, { image, transform }) {
@@ -620,7 +630,7 @@ class ImageTileDraw {
       if (!cached || cached.readRows !== undefined) {
         return tiles;
       }
-      pixels += cached.width * cached.height;
+      pixels += getStoredPixels(image, tile);
       if (pixels > maxPixels) {
         return tiles;
       }
@@ -635,7 +645,7 @@ class ImageTileDraw {
       if (
         cached &&
         cached.readRows === undefined &&
-        cached.width * cached.height <= getStoredPixels(image, tile)
+        getStoredPixels(image, source) <= getStoredPixels(image, tile)
       ) {
         return { ...source, boxes: tile.boxes };
       }
@@ -672,15 +682,12 @@ class ImageTileDraw {
     const own = new Map();
     const others = [];
     for (const [key, tile] of tiles) {
-      const loaded = this.#store.whenLoaded(key);
+      const loaded = this.#store.waitForOrStartLoading(key, () =>
+        this.#closed || this.#pin(imageKey, tile) ? null : [key, tile]
+      );
       if (loaded) {
-        others.push(
-          loaded.then(() =>
-            this.#closed || this.#pin(imageKey, key) ? null : [key, tile]
-          )
-        );
+        others.push(loaded);
       } else {
-        this.#store.startLoading(key);
         own.set(key, tile);
       }
     }
@@ -717,10 +724,17 @@ class ImageTileDraw {
         const key = getKey(imageKey, value);
         this.#store.add(imageKey, key, value);
         if (!this.#closed) {
-          this.#pin(imageKey, key);
+          this.#pin(imageKey, value);
         }
-        this.#store.endLoading(key);
-        tilesByKey.delete(key);
+        if (value.whole) {
+          for (const pending of tilesByKey.keys()) {
+            this.#store.endLoading(pending);
+          }
+          tilesByKey.clear();
+        } else {
+          this.#store.endLoading(key);
+          tilesByKey.delete(key);
+        }
         this.#store.trim();
       }
       if (tilesByKey.size > 0 && !this.#closed) {
@@ -762,20 +776,28 @@ class ImageTileDraw {
       const { imageKey } = image;
       const density = getDensity(getPixelTransform(transform, image));
       const paintable = [];
+      const whole = new Map();
+      let missing = false;
       for (const tile of tiles) {
         const pixels = this.#getPixels(use, tile);
-        if (pixels) {
-          paintable.push(pixels);
-          this.isBlurredByErrors ||=
-            getLevel(pixels) > getLevel(tile) &&
-            getSoftness(pixels, density) > 1;
+        if (!pixels) {
+          missing = true;
+          continue;
         }
+        this.isBlurredByErrors ||=
+          getLevel(pixels) > getLevel(tile) && getSoftness(pixels, density) > 1;
+        if (pixels.imgData.whole) {
+          const previous = whole.get(pixels.imgData);
+          if (previous) {
+            previous.boxes.push(...pixels.boxes);
+            continue;
+          }
+          whole.set(pixels.imgData, pixels);
+        }
+        paintable.push(pixels);
       }
       const isUnpainted = part && paintable.length === 0;
-      if (
-        isUnpainted ||
-        (paintable.length < tiles.length && this.#failedImageKeys.has(imageKey))
-      ) {
+      if (isUnpainted || (missing && this.#failedImageKeys.has(imageKey))) {
         this.#unpaintedImageKeys.add(imageKey);
       }
       if (
@@ -803,7 +825,14 @@ class ImageTileDraw {
       if (!imgData) {
         continue;
       }
-      const rect = getTileRect(image.width, image.height, source);
+      const rect = imgData.whole
+        ? {
+            x: 0,
+            y: 0,
+            width: Math.ceil(image.width / 2 ** source.power),
+            height: Math.ceil(image.height / 2 ** source.power),
+          }
+        : getTileRect(image.width, image.height, source);
       const { readRows = rect.height } = imgData;
       const readBox = [
         0,

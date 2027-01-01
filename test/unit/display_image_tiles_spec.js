@@ -506,9 +506,9 @@ describe("display image_tiles", function () {
       return { store, requests, closed };
     }
 
-    const prepare = (draw, opIdx, uses) =>
+    const prepare = (draw, opIdx, uses, target = canvas) =>
       new Promise(resolve => {
-        if (draw.prepare(opIdx, canvas, uses, resolve)) {
+        if (draw.prepare(opIdx, target, uses, resolve)) {
           resolve();
         }
       });
@@ -567,6 +567,135 @@ describe("display image_tiles", function () {
     });
 
     const pageAt = size => [{ image, transform: [size, 0, 0, -size, 0, size] }];
+
+    const full = { ...canvas, clip: [0, 0, 512, 512] };
+
+    function createWholeStore(limits) {
+      const { store, requests } = createStore(limits);
+      const { messageHandler } = store;
+      const bitmap = {
+        closed: 0,
+        close() {
+          this.closed++;
+        },
+      };
+      store.messageHandler = {
+        sendWithStream(name, { tiles }) {
+          store.messageHandler = messageHandler;
+          requests.push(...tiles.map(({ column, row }) => [column, row]));
+          const { power, step } = tiles[0];
+          return new ReadableStream({
+            start(controller) {
+              controller.enqueue({
+                whole: true,
+                power,
+                step,
+                ...getStoredSize({ width: 512, height: 512 }, step),
+                bitmap,
+              });
+              controller.close();
+            },
+          });
+        },
+      };
+      return { store, requests, bitmap };
+    }
+
+    it("paints a complete grid from one bitmap at its stored size", async () => {
+      const { store, requests, bitmap } = createWholeStore({
+        picturePixels: 240e3,
+        documentPixels: 480 ** 2,
+      });
+      const draw = new ImageTileDraw(store, { pageIndex: 0 });
+      await prepare(draw, 1, pageAt(512), full);
+      expect(requests).toEqual([
+        [0, 0],
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ]);
+      const [{ tiles }] = draw.getUses(1);
+      expect(draw.errors).toEqual([]);
+      expect(tiles.length).toEqual(1);
+      expect(tiles[0].step).toEqual(1);
+      expect(tiles[0].rect).toEqual({ x: 0, y: 0, width: 512, height: 512 });
+      expect(tiles[0].imgData.bitmap).toBe(bitmap);
+      draw.close();
+      expect(bitmap.closed).toEqual(0);
+      store.trim(480 ** 2 - 1);
+      expect(bitmap.closed).toEqual(1);
+    });
+
+    it("keeps a whole bitmap for a crop waiting on a cancelled draw", async () => {
+      const { store, requests, bitmap } = createWholeStore({
+        documentPixels: 1,
+      });
+      const page = new ImageTileDraw(store, { pageIndex: 0 });
+      const crop = new ImageTileDraw(store, { pageIndex: 1 });
+      page.prepare(1, full, pageAt(512), () => fail("Cancelled draw resumed"));
+      const pending = prepare(crop, 1, [
+        { image, transform: [512, 0, 0, -512, -300, 212] },
+      ]);
+      page.close();
+      await pending;
+      expect(requests.length).toEqual(4);
+      expect(crop.getUses(1)[0].tiles[0].imgData.bitmap).toBe(bitmap);
+      expect(bitmap.closed).toEqual(0);
+      crop.close();
+      expect(bitmap.closed).toEqual(1);
+    });
+
+    it("reuses a whole page on zoom out within the grid budget", async () => {
+      const { store, requests, bitmap } = createWholeStore();
+      const page = new ImageTileDraw(store, { pageIndex: 0 });
+      await prepare(page, 1, pageAt(512), full);
+      page.close();
+      requests.length = 0;
+      for (const picturePixels of [4 * 258 ** 2, 512 ** 2]) {
+        store.limits.picturePixels = picturePixels;
+        const draw = new ImageTileDraw(store, { pageIndex: 0 });
+        await prepare(draw, 1, pageAt(256), full);
+        const [{ tiles }] = draw.getUses(1);
+        if (picturePixels > 512 ** 2) {
+          expect(requests).toEqual([]);
+          expect(tiles[0].imgData.bitmap).toBe(bitmap);
+        } else {
+          expect(requests).toEqual([[0, 0]]);
+          expect(tiles[0].power).toEqual(4);
+        }
+        draw.close();
+      }
+    });
+
+    it("paints only the padding from a whole page behind sharp detail", async () => {
+      const { store, requests, bitmap } = createWholeStore({
+        pagePixels: 10 * 260 ** 2,
+      });
+      const page = new ImageTileDraw(store, { pageIndex: 0 });
+      await prepare(page, 1, pageAt(512), full);
+      page.close();
+      requests.length = 0;
+      const detail = new ImageTileDraw(store, {
+        pageIndex: 0,
+        focus: [0, 0, 100, 100],
+      });
+      await prepare(detail, 1, at(100, 100));
+      expect(requests).toEqual([[0, 0]]);
+      const [{ tiles }] = detail.getUses(1);
+      expect(tiles.map(getReductionFactor)).toEqual([1, 8]);
+      expect(tiles[1].imgData.bitmap).toBe(bitmap);
+      expect(tiles[1].boxes).toEqual([
+        [256, 0, 512, 256],
+        [0, 256, 256, 512],
+        [256, 256, 512, 512],
+      ]);
+      expect(detail.isSharpOnlyInFocus).toBeTrue();
+      await prepare(detail, 2, at(100, 100, { ...image, imageKey: "8R" }));
+      expect(detail.getUses(2)[0].tiles.map(getReductionFactor)).toEqual([
+        1, 1, 1, 1,
+      ]);
+      detail.close();
+    });
 
     async function cachePageTiles(store, size = 2048) {
       const page = new ImageTileDraw(store, { pageIndex: 0 });
