@@ -577,6 +577,14 @@ class PDFFindController {
   }
 
   /**
+   * For each page, the rest of the matches that start on a page before it. The
+   * `match` of a rest names that match.
+   */
+  get pageMatchRests() {
+    return this._pageMatchRests;
+  }
+
+  /**
    * The parts of a page that matches cover, in the order of the text. A match
    * over a page end covers a part of both pages.
    * @param {number} pageIndex
@@ -688,6 +696,24 @@ class PDFFindController {
         this.#nextMatch();
       }
     });
+  }
+
+  /**
+   * Selects one match of the current find, such as from a list of the matches.
+   * @param {number} pageIndex
+   * @param {number} matchIndex
+   * @param {object} [options]
+   * @param {boolean} [options.scroll] - Whether the match scrolls into view.
+   */
+  selectMatch(pageIndex, matchIndex, { scroll = true } = {}) {
+    if (this._pageMatches[pageIndex]?.[matchIndex] === undefined) {
+      return;
+    }
+    this._resumePageIdx = null;
+    this._offset.pageIdx = pageIndex;
+    this._offset.matchIdx = matchIndex;
+    this._offset.wrapped = false;
+    this.#updateMatch(true, scroll);
   }
 
   /**
@@ -956,6 +982,14 @@ class PDFFindController {
       // the Java side provides only one object to update the counts.
       this.#updateUIResultsCount();
     }
+    // Before a new search starts, the matches are still those of the last one.
+    if (!this._findTimeout) {
+      this._eventBus.dispatch("updatefindpagematches", {
+        source: this,
+        pageIndex,
+        pagesLeft: this._pendingFindMatches.size,
+      });
+    }
   }
 
   #calculateMatchOverPageEnd(query, pageIndex) {
@@ -1218,6 +1252,9 @@ class PDFFindController {
       this.#updateUIState(FindState.FOUND);
       return;
     }
+    if (this.#state.listOnly) {
+      return; // The caller selects with `selectMatch`.
+    }
     // If we're waiting on a page, we return since we can't do anything else.
     if (this._resumePageIdx) {
       return;
@@ -1307,7 +1344,7 @@ class PDFFindController {
     }
   }
 
-  #updateMatch(found = false) {
+  #updateMatch(found = false, scroll = true) {
     let state = FindState.NOT_FOUND;
     const wrapped = this._offset.wrapped;
     this._offset.wrapped = false;
@@ -1327,7 +1364,7 @@ class PDFFindController {
     this.#updateUIState(state, this.#state.findPrevious);
     if (this._selected.pageIdx !== -1) {
       // Ensure that the match will be scrolled into view.
-      this._scrollMatches = true;
+      this._scrollMatches = scroll;
 
       this.#updatePage(this._selected.pageIdx);
     }
