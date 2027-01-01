@@ -108,13 +108,15 @@ class PDFRenderingQueue {
    * @param {boolean} scrolledDown
    * @param {boolean} [preRenderExtra]
    * @param {boolean} [ignoreDetailViews]
+   * @param {boolean} [isScrolling] - Scrolling without a pending zoom.
    */
   getHighestPriority(
     visible,
     views,
     scrolledDown,
     preRenderExtra = false,
-    ignoreDetailViews = false
+    ignoreDetailViews = false,
+    isScrolling = false
   ) {
     /**
      * The state has changed. Figure out which page has the highest priority to
@@ -165,6 +167,13 @@ class PDFRenderingQueue {
           return holeView;
         }
       }
+    }
+
+    if (
+      !isScrolling &&
+      visibleViews.some(({ view }) => view.imageTilePixelLimit)
+    ) {
+      return null;
     }
 
     // All the visible views have rendered; try to render next/previous page.

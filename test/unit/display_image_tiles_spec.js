@@ -1625,6 +1625,30 @@ describe("display image_tiles", function () {
       await loadingTask.destroy();
     });
 
+    it("reports the picture limit only for a tiled draw", async () => {
+      const { canvasFactory, loadingTask, page } = await openPage(
+        createPdf("250 0 0 500 0 0 cm /Im Do", IMAGES, [
+          await createFlatImage(1200, 1000, [200, 100, 50]),
+        ]),
+        { imageReduction: { ...LIMITS, picturePixels: 750_000 } }
+      );
+      const { canvas } = canvasFactory.create(300, 500);
+      const viewport = page.getViewport({ scale: 1 });
+      for (const [x, limit] of [
+        [0, 750_000],
+        [300, null],
+      ]) {
+        const task = page.render({
+          canvas,
+          viewport,
+          transform: [1, 0, 0, 1, -x, 0],
+        });
+        await task.promise;
+        expect(task.imageTilePixelLimit).toBe(limit);
+      }
+      await loadingTask.destroy();
+    });
+
     it("tells whether only the focus is sharp", async function () {
       const { canvasFactory, loadingTask, page } = await openPage(
         createPdf(

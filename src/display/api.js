@@ -3435,6 +3435,11 @@ class RenderTask {
     return this._internalRenderTask.isSharpOnlyInFocus;
   }
 
+  /** @type {number | null} The picture limit if this draw used tiles. */
+  get imageTilePixelLimit() {
+    return this._internalRenderTask.imageTilePixelLimit;
+  }
+
   /**
    * @type {boolean} Whether this render task draws in a renderer worker.
    */
@@ -3557,6 +3562,10 @@ class InternalRenderTask {
 
   get isSharpOnlyInFocus() {
     return !!this._imageTiles?.isSharpOnlyInFocus;
+  }
+
+  get imageTilePixelLimit() {
+    return this._imageTiles?.imageTilePixelLimit ?? null;
   }
 
   get debugMetadata() {

@@ -14,8 +14,31 @@
  */
 
 import { PDFPageViewBuffer } from "../../web/pdf_viewer.js";
+import { PDFRenderingQueue } from "../../web/pdf_rendering_queue.js";
+import { RenderingStates } from "../../web/renderable_view.js";
 
 describe("PDFViewer", function () {
+  it("pre-renders a neighbor of a tiled page only while scrolling", () => {
+    const queue = new PDFRenderingQueue();
+    const page = { id: 1, renderingState: RenderingStates.FINISHED };
+    const next = { id: 2, renderingState: RenderingStates.INITIAL };
+    const first = { id: page.id, view: page };
+    const visible = { first, last: first, views: [first] };
+    const priority = scrolling =>
+      queue.getHighestPriority(
+        visible,
+        [page, next],
+        true,
+        false,
+        false,
+        scrolling
+      );
+    expect(priority(false)).toBe(next);
+    page.imageTilePixelLimit = 8e6;
+    expect(priority(false)).toBeNull();
+    expect(priority(true)).toBe(next);
+  });
+
   describe("PDFPageViewBuffer", function () {
     function createViewsMap(startId, endId) {
       const map = new Map();
