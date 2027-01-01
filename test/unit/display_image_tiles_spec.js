@@ -476,7 +476,7 @@ describe("display image_tiles", function () {
       offsetY: 0,
     };
 
-    function createStore(limits, { width, height } = image) {
+    function createStore(limits, { width, height } = image, readRows) {
       const requests = [];
       const closed = [];
       const store = new ImageTileStore(
@@ -490,6 +490,7 @@ describe("display image_tiles", function () {
                   controller.enqueue({
                     ...tile,
                     ...getStoredSize(rect, tile.step),
+                    readRows: tile.power ? readRows : undefined,
                     bitmap: {
                       close: () => closed.push([tile.column, tile.row]),
                     },
@@ -563,6 +564,69 @@ describe("display image_tiles", function () {
       }
       expect(closed).toEqual([[1, 0]]);
       expect(requests.length).toEqual(4);
+    });
+
+    async function cachePageTile(store) {
+      const page = new ImageTileDraw(store, { pageIndex: 0 });
+      await prepare(page, 0, [
+        { image, transform: [2048, 0, 0, -2048, 0, 2048] },
+      ]);
+      page.close();
+    }
+
+    it("reuses the page outside the focus and sharpens it on pan", async function () {
+      const { store, requests } = createStore();
+      await cachePageTile(store);
+      requests.length = 0;
+
+      const left = new ImageTileDraw(store, {
+        pageIndex: 0,
+        focus: [0, 0, 100, 200],
+      });
+      await prepare(left, 1, at(100, 10));
+      expect(requests).toEqual([[0, 0]]);
+      const [{ tiles }] = left.getUses(1);
+      expect(tiles.map(getReductionFactor)).toEqual([1, 2]);
+      expect(tiles[1].boxes).toEqual([[256, 0, 512, 256]]);
+      expect(left.isSharpOnlyInFocus).toBeTrue();
+      expect(left.isBlurredByErrors).toBeFalse();
+      left.close();
+
+      const right = new ImageTileDraw(store, {
+        pageIndex: 0,
+        focus: [160, 0, 200, 200],
+      });
+      await prepare(right, 1, at(100, 10));
+      expect(requests).toEqual([
+        [0, 0],
+        [1, 0],
+      ]);
+      expect(right.getUses(1)[0].tiles.map(getReductionFactor)).toEqual([1, 1]);
+      expect(right.isSharpOnlyInFocus).toBeFalse();
+      right.close();
+    });
+
+    it("charges a shared page tile once and skips an incomplete one", async function () {
+      const pagePixels = 10 * 260 ** 2;
+      for (const readRows of [undefined, 10]) {
+        const { store } = createStore({ pagePixels }, image, readRows);
+        await cachePageTile(store);
+        const draw = new ImageTileDraw(store, {
+          pageIndex: 0,
+          focus: [0, 0, 100, 100],
+        });
+        await prepare(draw, 1, at(100, 100));
+        expect(draw.getUses(1)[0].tiles.map(getReductionFactor)).toEqual(
+          readRows ? [1, 1, 1, 1] : [1, 2, 2, 2]
+        );
+        if (!readRows) {
+          await prepare(draw, 2, at(100, 100, { ...image, imageKey: "8R" }));
+          expect(draw.getUses(2)[0].tiles.map(getReductionFactor)).toEqual([
+            1, 1, 1, 1,
+          ]);
+        }
+        draw.close();
+      }
     });
 
     it("keeps the tiles that a draw still has to paint", async function () {
@@ -983,6 +1047,18 @@ describe("display image_tiles", function () {
       }
       return max - min;
     }
+
+    it("keeps stripes sharp next to cached padding at high zoom", async () => {
+      const pdf = createPdf("600 0 0 500 0 0 cm /Im Do", IMAGES, [
+        await createStripes(1200, 1000),
+      ]);
+      const { render, loadingTask } = await openPage(pdf);
+      await render({ scale: 1 });
+      const imageFocus = [900, 750, 1500, 1250];
+      const pixels = await render({ scale: 4, imageFocus });
+      expect(getContrast(pixels, imageFocus)).toEqual(255);
+      await loadingTask.destroy();
+    });
 
     it("keeps the focus of a turned image sharp", async function () {
       const pdf = createPdf("600 0 0 500 0 0 cm /Im Do", IMAGES, [

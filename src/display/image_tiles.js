@@ -578,6 +578,16 @@ class ImageTileDraw {
           (tile1, tile2) => getLevel(tile1) - getLevel(tile2)
         ),
       }) ?? [];
+    if (focus && overlap(part, focus)) {
+      for (const [i, tile] of tiles.entries()) {
+        if (
+          !tile.boxes.some(box => overlap(box, focus)) &&
+          !charged.has(getKey(image.imageKey, tile))
+        ) {
+          tiles[i] = this.#reuseOutsideFocus(image, tile);
+        }
+      }
+    }
     for (const tile of tiles) {
       const key = getKey(image.imageKey, tile);
       if (!charged.has(key)) {
@@ -586,6 +596,20 @@ class ImageTileDraw {
       }
     }
     return tiles;
+  }
+
+  #reuseOutsideFocus(image, tile) {
+    for (const source of getSourcesOf(tile, image)) {
+      const cached = this.#store.get(image.imageKey, source);
+      if (
+        cached &&
+        cached.readRows === undefined &&
+        cached.width * cached.height <= getStoredPixels(image, tile)
+      ) {
+        return { ...source, boxes: tile.boxes };
+      }
+    }
+    return tile;
   }
 
   #compareWithFocus(imageKey, tiles, { density, part, focus }) {
