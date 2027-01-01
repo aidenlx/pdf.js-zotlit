@@ -690,39 +690,89 @@ describe("image_tiles", function () {
       expect(reducePower).toEqual(jpxDecoderOptions.reducePower + 3);
     });
 
-    it("limits the picture that the browser decodes", async function () {
+    it("limits the decoded picture and releases its canvases", async () => {
       if (isNodeJS) {
-        pending("There is no ImageDecoder.");
+        pending("There is no OffscreenCanvas.");
       }
       const bytes = await DefaultFileReaderFactory.fetch({
         path: TEST_IMAGES_PATH + "tiles_baseline_420.jpg",
       });
-      const area = { power: 0, step: 7, x: 0, y: 0, width: 201, height: 133 };
+      const jpeg = new Blob([bytes], { type: "image/jpeg" });
       const decodeInBrowser = spyOn(
         JpegStream.prototype,
         "getTransferableImage"
+      ).and.callFake(() => createImageBitmap(jpeg));
+      const ctx = new OffscreenCanvas(1, 1).getContext("2d");
+      const contexts = spyOn(
+        OffscreenCanvas.prototype,
+        "getContext"
       ).and.callThrough();
-      for (const [picturePixels, calls] of [
-        [201 * 133 - 1, 0],
-        [201 * 133, 1],
-      ]) {
-        await decodeAreas({
-          createImage: createRawImage({
-            createStream: () => new JpegStream(new Stream(bytes)),
-            Width: 201,
-            Height: 133,
-          }),
-          areas: [area],
-          onArea() {},
+      const liveCanvases = () =>
+        contexts.calls
+          .all()
+          .filter(({ object }) => object.width || object.height).length;
+      const createImage = createRawImage({
+        createStream: () => new JpegStream(new Stream(bytes)),
+        Width: 201,
+        Height: 133,
+      });
+      const areas = Array.from({ length: 12 }, (_, i) => ({
+        power: 1,
+        step: 7,
+        x: 0,
+        y: i * 5,
+        width: 101,
+        height: 5,
+      }));
+      const pictureSize = 101 * 67;
+      function decodePicture(picturePixels, onArea) {
+        return decodeAreas({
+          createImage,
+          areas,
+          onArea,
           options: {
             isOffscreenCanvasSupported: true,
             isImageDecoderSupported: true,
             imageReduction: { browserJpegPixels: 1e6, picturePixels },
           },
         });
+      }
+      for (const [picturePixels, calls] of [
+        [pictureSize - 1, 0],
+        [pictureSize, 1],
+      ]) {
+        const bitmaps = [];
+        try {
+          await decodePicture(picturePixels, (_, { bitmap }) => {
+            bitmaps.push(bitmap);
+            expect(liveCanvases()).toBeLessThanOrEqual(calls);
+          });
+          expect(liveCanvases()).toEqual(0);
+          expect(bitmaps.length).toEqual(areas.length);
+          for (const bitmap of bitmaps) {
+            ctx.clearRect(0, 0, 1, 1);
+            ctx.drawImage(bitmap, 0, 0);
+            expect(ctx.getImageData(0, 0, 1, 1).data[3]).toEqual(255);
+          }
+        } finally {
+          for (const bitmap of bitmaps) {
+            bitmap.close();
+          }
+        }
         expect(decodeInBrowser)
           .withContext(picturePixels)
           .toHaveBeenCalledTimes(calls);
+      }
+      const error = new Error("Failed to deliver a tile");
+      await expectAsync(
+        decodePicture(pictureSize, async (_, { bitmap }) => {
+          bitmap.close();
+          throw error;
+        })
+      ).toBeRejectedWith(error);
+      expect(liveCanvases()).toEqual(0);
+      for (const { returnValue } of decodeInBrowser.calls.all()) {
+        expect((await returnValue).width).toEqual(0);
       }
     });
 
