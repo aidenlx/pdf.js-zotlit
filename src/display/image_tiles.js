@@ -405,6 +405,8 @@ class ImageTileDraw {
   /** @type {Array<{imageKey: string, reason: Error}>} */
   errors = [];
 
+  isBlurredByErrors = false;
+
   isSharpOnlyInFocus = false;
 
   /** @type {Set<string>} */
@@ -680,11 +682,19 @@ class ImageTileDraw {
       return [];
     }
     return this.#operator.uses.map(use => {
-      const { image, part, tiles } = use;
+      const { image, transform, part, tiles } = use;
       const { imageKey } = image;
-      const paintable = tiles
-        .map(tile => this.#getPixels(use, tile))
-        .filter(pixels => pixels);
+      const density = getDensity(getPixelTransform(transform, image));
+      const paintable = [];
+      for (const tile of tiles) {
+        const pixels = this.#getPixels(use, tile);
+        if (pixels) {
+          paintable.push(pixels);
+          this.isBlurredByErrors ||=
+            getLevel(pixels) > getLevel(tile) &&
+            getSoftness(pixels, density) > 1;
+        }
+      }
       const isUnpainted = part && paintable.length === 0;
       if (
         isUnpainted ||

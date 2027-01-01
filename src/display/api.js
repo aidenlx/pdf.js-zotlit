@@ -3419,6 +3419,15 @@ class RenderTask {
   }
 
   /**
+   * Whether the softer version of an image of `imageErrors` is painted with
+   * less than one decoded pixel for each drawn pixel.
+   * @type {boolean}
+   */
+  get isBlurredByErrors() {
+    return this._internalRenderTask.isBlurredByErrors;
+  }
+
+  /**
    * Whether an image is softer outside of `imageFocus` than in it.
    * @type {boolean}
    */
@@ -3540,6 +3549,10 @@ class InternalRenderTask {
 
   get imageErrors() {
     return this._imageTiles?.errors ?? [];
+  }
+
+  get isBlurredByErrors() {
+    return !!this._imageTiles?.isBlurredByErrors;
   }
 
   get isSharpOnlyInFocus() {

@@ -668,7 +668,7 @@ describe("display image_tiles", function () {
     it("paints softer tiles where the worker failed", async function () {
       const reason = new Error("damaged");
       let failing = false;
-      const { store } = createStore({});
+      const { store } = createStore({ picturePixels: 6e4 });
       const { messageHandler } = store;
       store.messageHandler = {
         sendWithStream(name, request) {
@@ -685,15 +685,28 @@ describe("display image_tiles", function () {
         { image, transform: [1024, 0, 0, -1024, 0, 1024] },
       ]);
       expect(small.errors).toEqual([]);
+      small.getUses(5);
+      expect(small.isBlurredByErrors).toBeFalse();
       small.close();
 
       failing = true;
+      store.limits.picturePixels = 8e6;
+      const smaller = new ImageTileDraw(store, { pageIndex: 0 });
+      await prepare(smaller, 5, [
+        { image, transform: [800, 0, 0, -800, 0, 800] },
+      ]);
+      expect(smaller.errors).toEqual([{ imageKey: "7R", reason }]);
+      expect(smaller.getUses(5)[0].tiles[0].step).toEqual(1);
+      expect(smaller.isBlurredByErrors).toBeFalse();
+      smaller.close();
+
       const draw = new ImageTileDraw(store, { pageIndex: 0 });
       await prepare(draw, 5, at(258, 10));
       expect(draw.errors).toEqual([{ imageKey: "7R", reason }]);
       const [{ power, boxes }] = draw.getUses(5)[0].tiles;
       expect(power).toEqual(2);
       expect(boxes).toEqual([[256, 0, 512, 256]]);
+      expect(draw.isBlurredByErrors).toBeTrue();
       draw.close();
     });
 
