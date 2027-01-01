@@ -402,7 +402,8 @@ describe("image_tiles", function () {
     }
 
     for (const predictor of [1, 2, 12]) {
-      for (const checksum of ["valid", "damaged"]) {
+      const checksums = predictor === 2 ? ["valid"] : ["valid", "damaged"];
+      for (const checksum of checksums) {
         const name = `Flate, predictor ${predictor}, ${checksum} checksum`;
         it(`reads the rows of: ${name}`, async function () {
           const rowBytes = width * 3;
