@@ -86,6 +86,23 @@ describe("evaluator", function () {
     partialEvaluator = null;
   });
 
+  it("decodes mathematical signs by glyph name in subsets of AdvP4C4E74", async function () {
+    const symbols = await partialEvaluator.buildToUnicode({
+      name: "CBGCOM+AdvP4C4E74",
+      defaultEncoding: [],
+      differences: new Map([
+        [1, "C21"],
+        [3, "C3"],
+        [20, "C20"],
+        [0, "C0"],
+      ]),
+    });
+
+    expect([1, 3, 20, 0].map(code => symbols.get(code)).join("")).toEqual(
+      "≥∗≤−"
+    );
+  });
+
   describe("splitCombinedOperations", function () {
     it("should reject unknown operations", async function () {
       const stream = new StringStream("fTT");
