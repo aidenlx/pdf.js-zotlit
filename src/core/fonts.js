@@ -1112,6 +1112,7 @@ class Font {
     }
 
     this.differences = properties.differences;
+    this.unmappedCircles = properties.unmappedCircles;
     this.widths = properties.widths;
     this.defaultWidth = properties.defaultWidth;
     this.composite = properties.composite;

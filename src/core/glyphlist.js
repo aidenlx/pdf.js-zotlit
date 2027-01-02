@@ -4562,7 +4562,6 @@ const getAdvP4C4E74GlyphsUnicode = getLookupTableFactory(function (t) {
   t.C6 = 0x00b1;
   t.C10 = 0x2297;
   t.C12 = 0x2299;
-  t.C14 = 0x2218;
   t.C15 = 0x2022;
   t.C17 = 0x2261;
   t.C20 = 0x2264;

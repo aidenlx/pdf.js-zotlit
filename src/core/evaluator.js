@@ -3100,6 +3100,24 @@ class PartialEvaluator {
       return true;
     }
 
+    function isDegreeAfterNumber() {
+      const previous = textContentItem.prevTransform;
+      if (!previous || !/^\d$/.test(twoLastChars[1 - twoLastCharsPos])) {
+        return false;
+      }
+      const [, , , size, gap, rise] = Util.transform(
+        Util.inverseTransform(previous),
+        getCurrentTextTransform()
+      );
+      return (
+        size > 0 &&
+        size < 1 &&
+        Math.abs(gap) < SPACE_IN_FLOW_MAX_FACTOR &&
+        rise > VERTICAL_SHIFT_RATIO &&
+        rise < 1
+      );
+    }
+
     function buildTextContentItem({ chars, extraSpacing }) {
       if (
         !splitAsPdfjs53 &&
@@ -3182,6 +3200,10 @@ class PartialEvaluator {
           continue;
         }
 
+        let glyphUnicode = glyph.unicode;
+        if (font.unmappedCircles?.has(chars.charCodeAt(i))) {
+          glyphUnicode = isDegreeAfterNumber() ? "°" : "";
+        }
         if (
           !category.isZeroWidthDiacritic &&
           !compareWithLastPosition(scaledDim)
@@ -3214,7 +3236,7 @@ class PartialEvaluator {
             getCurrentTextTransform(),
             scaledDim,
             0,
-            glyph.unicode
+            glyphUnicode
           );
           textState.translateTextMatrix(scaledDim, 0);
           textChunk.width += scaledDim;
@@ -3225,7 +3247,7 @@ class PartialEvaluator {
             getCurrentTextTransform(),
             0,
             scaledDim,
-            glyph.unicode
+            glyphUnicode
           );
           textState.translateTextMatrix(0, scaledDim);
           // Accumulate height with absolute value for total chunk size
@@ -3238,7 +3260,6 @@ class PartialEvaluator {
           textChunk.prevTextRise = textState.textRise;
         }
 
-        const glyphUnicode = glyph.unicode;
         if (saveLastChar(glyphUnicode)) {
           // The two last chars are a non-whitespace followed by a whitespace
           // and then this non-whitespace, so we insert a whitespace here.
@@ -3429,11 +3450,12 @@ class PartialEvaluator {
           return specialCases[normalizedChar] || normalizedChar;
         }
 
-        const charCode = glyph.unicode.charCodeAt(0);
+        const charCode = glyphUnicode.charCodeAt(0);
 
         if (
           includeChars &&
-          glyph.unicode !== " " &&
+          glyphUnicode &&
+          glyphUnicode !== " " &&
           fontSize !== 0 &&
           // Skip null and other control characters to avoid breaking strings,
           // DOM, end even browsers…
@@ -3459,7 +3481,7 @@ class PartialEvaluator {
             // NOTE: THIS CAN STILL HAVE DECOMPOSED LIGATURES IF THE FONT HAS
             // ITS OWN CHARACTER MAPPING, THEREFORE CONSIDER DITCHING THIS
             // PROPERTY
-            u: glyphUnicode.length === 1 ? glyphUnicode : glyph.unicode,
+            u: glyphUnicode,
             rect,
             fontSize,
             fontName: textState.font.name,
@@ -4318,6 +4340,13 @@ class PartialEvaluator {
       // b) Look up the character name in the Adobe Glyph List (see the
       //    Bibliography) to obtain the corresponding Unicode value.
       let unicode = glyphsUnicodeMap[glyphName] ?? mathSymbols?.[glyphName];
+      if (
+        mathSymbols &&
+        glyphName === "C14" &&
+        !properties.toUnicode?.has(+charcode)
+      ) {
+        (properties.unmappedCircles ??= new Set()).add(+charcode);
+      }
       if (unicode !== undefined) {
         toUnicode.set(+charcode, String.fromCharCode(unicode));
         continue;
