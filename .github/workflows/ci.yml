@@ -44,7 +44,7 @@ jobs:
       - name: Run external tests
         run: npx gulp externaltest
 
-      - name: Fetch CLI fixtures unavailable from the Wayback Machine
+      - name: Fetch CLI fixtures unavailable from the Wayback Machine (Talos archive expires 2027-10-30)
         working-directory: test/pdfs
         shell: bash
         run: |
