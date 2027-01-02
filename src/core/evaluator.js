@@ -128,6 +128,24 @@ const PatternType = {
 // could easily end up hurting *overall* performance (e.g. rendering as well).
 const TEXT_CHUNK_BATCH_SIZE = 10;
 
+const spacingAccents = new Map([
+  ["`", "\u0300"],
+  ["´", "\u0301"],
+  ["ˆ", "\u0302"],
+  ["^", "\u0302"],
+  ["˜", "\u0303"],
+  ["~", "\u0303"],
+  ["¯", "\u0304"],
+  ["˘", "\u0306"],
+  ["˙", "\u0307"],
+  ["¨", "\u0308"],
+  ["˚", "\u030a"],
+  ["˝", "\u030b"],
+  ["ˇ", "\u030c"],
+  ["¸", "\u0327"],
+  ["˛", "\u0328"],
+]);
+
 const deferred = Promise.resolve();
 
 // Callback function used when validating operation arguments.
@@ -3119,6 +3137,99 @@ class PartialEvaluator {
     }
 
     let negationStroke = null;
+    let previousWidth = 0;
+    let beforeAccent = null;
+
+    function removeAccentSpace(current) {
+      const item = textContent.items.at(-1);
+      if (!beforeAccent || !item?.str?.endsWith(" ")) {
+        return;
+      }
+      const [, , , , gap, rise] = Util.transform(
+        Util.inverseTransform(beforeAccent),
+        current
+      );
+      if (
+        Math.abs(gap) >= TRACKING_SPACE_FACTOR ||
+        Math.abs(rise) > VERTICAL_SHIFT_RATIO
+      ) {
+        return;
+      }
+      if (item.str === " ") {
+        textContent.items.pop();
+      } else {
+        item.str = item.str.slice(0, -1);
+        item.width = Math.hypot(
+          beforeAccent[4] - item.transform[4],
+          beforeAccent[5] - item.transform[5]
+        );
+      }
+    }
+
+    function composeAccent(char, width) {
+      const previous = twoLastChars[1 - twoLastCharsPos];
+      const prefix = spacingAccents.get(previous);
+      const mark =
+        prefix ||
+        spacingAccents.get(char) ||
+        (/^[\u0300-\u036f]$/.test(char) && char);
+      if (!mark || !previousWidth || intersector || textState.font.vertical) {
+        return null;
+      }
+      const letter = prefix ? char : previous;
+      if (!/^\p{L}$/u.test(letter)) {
+        return null;
+      }
+      const last = textContentItem.prevTransform;
+      const current = getCurrentTextTransform();
+      const [scale, skew, , , x, y] = Util.transform(
+        Util.inverseTransform(prefix ? current : last),
+        prefix ? last : current
+      );
+      const baseWidth = prefix ? width : previousWidth;
+      const markWidth = scale * (prefix ? previousWidth : width);
+      const center = prefix ? x - markWidth / 2 : x + markWidth / 2 + baseWidth;
+      const overLetter = width
+        ? center > 0.1 * baseWidth && center < 0.9 * baseWidth
+        : x >= -baseWidth && x <= 0.15;
+      if (
+        !overLetter ||
+        scale <= 0 ||
+        Math.abs(skew) > 0.1 ||
+        Math.abs(y) > 0.45
+      ) {
+        return null;
+      }
+      const accent = prefix ? previous : char;
+      if ((accent === "~" || accent === "^") && markWidth > 1.5 * baseWidth) {
+        return null;
+      }
+
+      flushTextContentItem();
+      const item = textContent.items.at(-1);
+      if (!item?.str?.endsWith(previous)) {
+        return null;
+      }
+      const combined = ((letter === "ı" ? "i" : letter) + mark).normalize(
+        "NFC"
+      );
+      item.str = item.str.slice(0, -previous.length);
+      if (prefix) {
+        item.chars?.pop();
+        item.width -= previousWidth * Math.hypot(last[0], last[1]);
+        if (!item.str) {
+          textContent.items.pop();
+        }
+        removeAccentSpace(current);
+      } else {
+        item.str += combined;
+        const base = item.chars?.at(-1);
+        if (base) {
+          base.c = base.u = combined;
+        }
+      }
+      return { combined, prefix };
+    }
 
     function buildTextContentItem({ chars, extraSpacing }) {
       if (
@@ -3220,6 +3331,20 @@ class PartialEvaluator {
         if (font.unmappedCircles?.has(chars.charCodeAt(i))) {
           glyphUnicode = isDegreeAfterNumber() ? "°" : "";
         }
+        const width = glyphWidth * textState.fontMatrix[0];
+        const composed = composeAccent(glyphUnicode, width);
+        if (composed) {
+          if (!composed.prefix) {
+            const advance = category.isZeroWidthDiacritic ? 0 : scaledDim;
+            textState.translateTextMatrix(
+              (advance + charSpacing) * textState.textHScale,
+              0
+            );
+            twoLastChars[1 - twoLastCharsPos] = composed.combined;
+            continue;
+          }
+          glyphUnicode = composed.combined;
+        }
         if (
           !category.isZeroWidthDiacritic &&
           !compareWithLastPosition(scaledDim)
@@ -3271,6 +3396,8 @@ class PartialEvaluator {
         }
 
         if (scaledDim) {
+          previousWidth = font.vertical ? 0 : width;
+          beforeAccent = textChunk.prevTransform;
           // Save the position of the last visible character.
           textChunk.prevTransform = getCurrentTextTransform();
           textChunk.prevTextRise = textState.textRise;
@@ -3488,7 +3615,7 @@ class PartialEvaluator {
         ) {
           textChunk.chars.push({
             // Decomposed ligatures, normalized Arabic characters
-            c: normalizeChar(glyphUnicode),
+            c: composed?.combined ?? normalizeChar(glyphUnicode),
             // Normalizes Arabic characters others characters where length
             // remains 1, but preserves ligatures and more importantly avoids
             // 'e\u00be' being converted into 'e \u0301' which is quite common

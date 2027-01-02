@@ -18,6 +18,7 @@ import { Dict, Name } from "../../src/core/primitives.js";
 import { FormatError, OPS } from "../../src/shared/util.js";
 import { Stream, StringStream } from "../../src/core/stream.js";
 import { CharCodeMap } from "../../src/core/char_code_map.js";
+import { getCharUnicodeCategory } from "../../src/core/unicode.js";
 import { GlobalColorSpaceCache } from "../../src/core/image_utils.js";
 import { OperatorList } from "../../src/core/operator_list.js";
 import { PartialEvaluator } from "../../src/core/evaluator.js";
@@ -53,7 +54,7 @@ describe("evaluator", function () {
     return operatorList;
   }
 
-  async function runTextContentCheck(evaluator, stream) {
+  async function runTextContentCheck(evaluator, stream, includeChars = false) {
     const items = [];
     const sink = {
       desiredSize: 100,
@@ -68,6 +69,8 @@ describe("evaluator", function () {
       task,
       resources: new ResourcesMock(),
       includeMarkedContent: true,
+      includeChars,
+      viewBox: [0, 0, 612, 792],
       sink,
     });
     return items;
@@ -153,6 +156,38 @@ describe("evaluator", function () {
       });
       expect(letters.get(113) + letters.get(112)).toEqual(expected);
     }
+  });
+
+  it("composes overprinted accents in text and character positions", async function () {
+    spyOn(partialEvaluator, "loadFont").and.callFake(name => ({
+      loadedName: name,
+      font: {
+        name,
+        charsToGlyphs: chars =>
+          Array.from(chars, code => {
+            const unicode = { 1: "\u0301", 2: "ı" }[code] ?? code;
+            return {
+              unicode,
+              width: { 1: 0, "~": 900 }[code] ?? 500,
+              category: getCharUnicodeCategory(unicode),
+            };
+          }),
+      },
+    }));
+    const stream = new StringStream(
+      "BT /F1 10 Tf 72 700 Td (Gonz) Tj /F2 10 Tf (´) Tj " +
+        "/F1 10 Tf 20 0 Td (alez Go) Tj [500 (¨tz Garc21a x´y ^) 500 (x ) " +
+        "(~) 700 (r Wo) -150 (´) 650 (zniak)] TJ ET"
+    );
+    const items = await runTextContentCheck(partialEvaluator, stream, true);
+    expect(items.map(item => item.str).join("")).toEqual(
+      "González Götz García x´y x\u0302 ~r Woźniak"
+    );
+    const chars = items.flatMap(item => item.chars ?? []);
+    expect(chars.map(char => char.u).join("")).toEqual(
+      "GonzálezGötzGarcíax´yx\u0302~rWoźniak"
+    );
+    expect(chars[4].rect.slice(0, 3)).toEqual([92, 697.5, 97]);
   });
 
   describe("splitCombinedOperations", function () {

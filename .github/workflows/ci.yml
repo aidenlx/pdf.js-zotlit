@@ -44,6 +44,26 @@ jobs:
       - name: Run external tests
         run: npx gulp externaltest
 
+      - name: Fetch CLI fixtures unavailable from the Wayback Machine (Talos archive expires 2027-10-30)
+        working-directory: test/pdfs
+        shell: bash
+        run: |
+          missing=()
+          for pdf in bug1820909.pdf bug931481.pdf bug951051.pdf f1040_2022.pdf issue12909.pdf issue13132.pdf pdf.pdf; do
+            if [[ ! -f "$pdf" ]]; then
+              missing+=("talos-pdfs/$pdf")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            curl -fsSL https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/QO6wYsNuQKq-xg5LhogFuA/artifacts/public/build/talos-pdfs.tar.zst -o "$RUNNER_TEMP/talos.tar.zst"
+            echo "28562cca083d03532de171c1d47d92f61862dcff16c02f0a55cb42bd049f44c5  $RUNNER_TEMP/talos.tar.zst" | sha256sum -c -
+            tar --zstd -xf "$RUNNER_TEMP/talos.tar.zst" --strip-components=1 "${missing[@]}"
+          fi
+          if [[ ! -f issue20433.pdf ]]; then
+            curl -fsSL https://octopdf.com/octopdf-sample.pdf -o issue20433.pdf
+            echo "e16026e03f0ad34f17301548a8d4022745c53860018c0994822fb77d2e7f9be6  issue20433.pdf" | sha256sum -c -
+          fi
+
       - name: Run CLI unit tests with code coverage
         run: npx gulp unittestcli --coverage --coverage-output build/coverage/unitcli
 
@@ -54,7 +74,16 @@ jobs:
           key: cached-pdf-files-${{ hashFiles('test/pdfs/*.pdf') }}
           enableCrossOsArchive: true
 
+      - name: Upload CLI coverage to GitHub Actions
+        if: github.repository != 'mozilla/pdf.js'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unittestcli-node-${{ matrix.node-version }}
+          path: build/coverage/unitcli/lcov.info
+          if-no-files-found: error
+
       - name: Upload results to Codecov
+        if: github.repository == 'mozilla/pdf.js'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
