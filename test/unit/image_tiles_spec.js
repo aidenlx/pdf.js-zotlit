@@ -394,6 +394,105 @@ describe("image_tiles", function () {
       ]);
     });
 
+    describe("full-size JPEG", function () {
+      let ctx, contexts, frame;
+
+      beforeEach(async function () {
+        if (!(await globalThis.ImageDecoder?.isTypeSupported("image/jpeg"))) {
+          pending("There is no JPEG ImageDecoder.");
+        }
+        const decoder = new ImageDecoder({ data: bytes, type: "image/jpeg" });
+        try {
+          frame = (await decoder.decode()).image;
+        } finally {
+          decoder.close();
+        }
+        if (
+          !frame.copyTo ||
+          !frame.format ||
+          ["BGRA", "BGRX", "RGBX"].includes(frame.format)
+        ) {
+          pending("The decoded JPEG cannot safely be copied to RGBA.");
+        }
+        ctx = new OffscreenCanvas(1, 1).getContext("2d");
+        contexts = spyOn(
+          OffscreenCanvas.prototype,
+          "getContext"
+        ).and.callThrough();
+      });
+
+      afterEach(function () {
+        frame?.close();
+        frame = null;
+      });
+
+      async function checkBitmap() {
+        const { canUseImageDecoder } =
+          Object.getOwnPropertyDescriptors(JpegStream);
+        const received = [];
+        try {
+          shadow(JpegStream, "canUseImageDecoder", Promise.resolve(true));
+          await request({
+            tiles: grid.map(tile => ({ ...tile, step: 0 })),
+            limits: { picturePixels: browserJpegPixels },
+            onTile({ bitmap, ...tile }) {
+              received.push(tile);
+              ctx.drawImage(bitmap, -300, -258);
+              bitmap.close();
+            },
+          });
+        } finally {
+          Object.defineProperties(JpegStream, { canUseImageDecoder });
+        }
+        expect(received).toEqual([
+          { whole: true, power: 0, step: 0, width: 301, height: 259 },
+        ]);
+        const [red, , blue, alpha] = ctx.getImageData(0, 0, 1, 1).data;
+        expect(red).toBeGreaterThan(250);
+        expect(blue).toBeLessThan(5);
+        expect(alpha).toEqual(255);
+      }
+
+      it("copies to RGBA without a worker canvas", async () => {
+        const pixels = new ImageData(301, 259).data;
+        let layout;
+        try {
+          layout = await frame.copyTo(pixels, { format: "RGBA" });
+        } catch {
+          pending("Cannot copy the JPEG to RGBA.");
+        }
+        if (
+          layout.length !== 1 ||
+          layout[0].offset !== 0 ||
+          layout[0].stride !== 301 * 4 ||
+          pixels[0] < 251 ||
+          pixels[2] > 4
+        ) {
+          pending("The browser ignored the RGBA format.");
+        }
+        await checkBitmap();
+        expect(contexts).not.toHaveBeenCalled();
+      });
+
+      for (const failure of ["rejects", "returns planar data"]) {
+        it(`draws the JPEG when the RGBA copy ${failure}`, async () => {
+          const copy = spyOn(VideoFrame.prototype, "copyTo");
+          if (failure === "rejects") {
+            copy.and.rejectWith(new DOMException("", "NotSupportedError"));
+          } else {
+            copy.and.resolveTo([
+              { offset: 0, stride: 301 },
+              { offset: browserJpegPixels, stride: 151 },
+              { offset: browserJpegPixels + 151 * 130, stride: 151 },
+            ]);
+          }
+          await checkBitmap();
+          expect(contexts).toHaveBeenCalled();
+          expect(copy).toHaveBeenCalled();
+        });
+      }
+    });
+
     it("sends the browser's reduced JPEG as one bitmap", async () => {
       if (!(await globalThis.ImageDecoder?.isTypeSupported("image/jpeg"))) {
         pending("There is no JPEG ImageDecoder.");

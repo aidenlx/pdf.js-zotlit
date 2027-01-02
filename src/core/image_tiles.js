@@ -708,6 +708,30 @@ async function decodeReducedImage(params, { area }, options) {
   return imgData;
 }
 
+async function copyJpegFrame(frame, { width, height }) {
+  if (
+    !frame.copyTo ||
+    !frame.format ||
+    ["BGRA", "BGRX", "RGBX"].includes(frame.format)
+  ) {
+    return null;
+  }
+  try {
+    const pixels = new ImageData(width, height);
+    const planes = await frame.copyTo(pixels.data, { format: "RGBA" });
+    if (
+      planes.length !== 1 ||
+      planes[0].offset !== 0 ||
+      planes[0].stride !== width * 4
+    ) {
+      return null;
+    }
+    return await createImageBitmap(pixels);
+  } catch {
+    return null;
+  }
+}
+
 async function decodeWholeJpeg(pdfImage, tiles, limits) {
   const { image, drawWidth, drawHeight } = pdfImage;
   if (
@@ -740,6 +764,17 @@ async function decodeWholeJpeg(pdfImage, tiles, limits) {
     return frame;
   }
   try {
+    if (
+      power === 0 &&
+      step === 0 &&
+      frame.displayWidth === drawWidth &&
+      frame.displayHeight === drawHeight
+    ) {
+      const bitmap = await copyJpegFrame(frame, stored);
+      if (bitmap) {
+        return bitmap;
+      }
+    }
     return renderBitmap(
       stored.width,
       stored.height,

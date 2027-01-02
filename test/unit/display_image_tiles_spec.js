@@ -626,6 +626,40 @@ describe("display image_tiles", function () {
       expect(bitmap.closed).toEqual(1);
     });
 
+    it("limits full-size pages without evicting detail or reduced pages", () => {
+      const { store } = createStore({ picturePixels: 2 * 512 ** 2 });
+      const closed = [];
+      function add(key, tile) {
+        store.add(key, key, {
+          whole: true,
+          power: 0,
+          step: 0,
+          width: 512,
+          height: 512,
+          bitmap: { close: () => closed.push(key) },
+          ...tile,
+        });
+      }
+      add("detail", {
+        whole: false,
+        column: 0,
+        row: 0,
+        width: 258,
+        height: 258,
+      });
+      add("reduced", { power: 1 });
+      add("resized", { step: 1, width: 480, height: 480 });
+      add("first");
+      add("second");
+      store.trim();
+      expect(closed).toEqual([]);
+      store.pin("first", "first");
+      store.unpin("first", "first");
+      add("third");
+      store.trim();
+      expect(closed).toEqual(["second"]);
+    });
+
     it("keeps a whole bitmap for a crop waiting on a cancelled draw", async () => {
       const { store, requests, bitmap } = createWholeStore({
         documentPixels: 1,

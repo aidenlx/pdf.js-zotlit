@@ -311,6 +311,9 @@ const getKey = (imageKey, tile) =>
     ? getWholeKey(imageKey, tile)
     : `${imageKey}_${tile.power}_${tile.step}_${tile.column}_${tile.row}`;
 
+const isFullSizePicture = tile =>
+  tile.whole && tile.power === 0 && tile.step === 0;
+
 /** Yields a tile, and then the ones that can replace it. */
 function* getSourcesOf(tile, { width, height }) {
   yield tile;
@@ -330,6 +333,8 @@ class ImageTileStore {
   #imagesByLastUse = new Map();
 
   #pixels = 0;
+
+  #fullSizePixels = 0;
 
   /**
    * @param {object} messageHandler - Sends to the worker of the document.
@@ -379,7 +384,11 @@ class ImageTileStore {
       return;
     }
     tiles.set(key, { tile, pins: 0 });
-    this.#pixels += tile.width * tile.height;
+    const pixels = tile.width * tile.height;
+    this.#pixels += pixels;
+    if (isFullSizePicture(tile)) {
+      this.#fullSizePixels += pixels;
+    }
   }
 
   pin(imageKey, key) {
@@ -397,21 +406,30 @@ class ImageTileStore {
   }
 
   trim(maxPixels = this.limits.documentPixels) {
-    if (this.#pixels <= maxPixels) {
+    const { picturePixels } = this.limits;
+    if (this.#pixels <= maxPixels && this.#fullSizePixels <= picturePixels) {
       return;
     }
     for (const [imageKey, tiles] of this.#imagesByLastUse) {
       for (const [key, { tile, pins }] of tiles) {
-        if (pins > 0) {
+        const fullSize = isFullSizePicture(tile);
+        if (pins > 0 || (this.#pixels <= maxPixels && !fullSize)) {
           continue;
         }
         tile.bitmap?.close();
         tiles.delete(key);
-        this.#pixels -= tile.width * tile.height;
+        const pixels = tile.width * tile.height;
+        this.#pixels -= pixels;
+        if (fullSize) {
+          this.#fullSizePixels -= pixels;
+        }
         if (!tiles.size) {
           this.#imagesByLastUse.delete(imageKey);
         }
-        if (this.#pixels <= maxPixels) {
+        if (
+          this.#pixels <= maxPixels &&
+          this.#fullSizePixels <= picturePixels
+        ) {
           return;
         }
       }
