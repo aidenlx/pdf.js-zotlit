@@ -665,12 +665,14 @@ describe("display image_tiles", function () {
       expect(closed).toEqual(["second"]);
     });
 
-    it("releases an image delivered to a paused offscreen page at rest", async () => {
+    async function pauseAtRest({ distant }) {
       if (isNodeJS) {
         pending("PDFViewer needs a document.");
       }
       const size = 512;
-      const { store, bitmap } = createWholeStore({ picturePixels: 300e3 });
+      const { store, bitmap, requests } = createWholeStore({
+        picturePixels: 300e3,
+      });
       const draw = new ImageTileDraw(store, { pageIndex: 0 });
       const ac = new AbortController();
       const eventBus = new EventBus();
@@ -726,7 +728,7 @@ describe("display image_tiles", function () {
         expect(bitmap.closed).toBe(0);
 
         viewer.setDocument({
-          numPages: 2,
+          numPages: distant ? 4 : 2,
           getPage: () => Promise.resolve(),
           getOptionalContentConfig: () => Promise.resolve(),
         });
@@ -738,6 +740,21 @@ describe("display image_tiles", function () {
         };
         viewer._pages = [page, current];
         page.dispatchPageRender();
+        if (distant) {
+          viewer._pages.push(
+            { id: 3, cancelRendering() {} },
+            {
+              id: 4,
+              renderTask: { imageTilePixelLimit: 300e3 },
+              cancelRendering() {},
+              reset() {
+                store.unpin("next", "next");
+                store.trim();
+              },
+            }
+          );
+          eventBus.dispatch("pagerender", { pageNumber: 4 });
+        }
         const first = { id: 2, view: current };
         const visible = {
           first,
@@ -745,15 +762,13 @@ describe("display image_tiles", function () {
           views: [first],
           ids: new Set([2]),
         };
-        spyOn(viewer, "update").and.callFake(() =>
-          viewer.forceRendering(visible)
-        );
+        viewer.update = () => viewer.forceRendering(visible);
         jasmine.clock().install();
         viewer._scrollUpdate();
         expect(bitmap.closed).toBe(0);
         jasmine.clock().tick(250);
-        expect(bitmap.closed).toBe(1);
         expect(page.renderingState).toBe(RenderingStates.INITIAL);
+        return { store, bitmap, uses, requests };
       } finally {
         jasmine.clock().uninstall();
         page.reset();
@@ -761,6 +776,25 @@ describe("display image_tiles", function () {
         ac.abort();
         await painting;
       }
+    }
+
+    it("releases an image delivered to a paused offscreen page at rest", async () => {
+      const { bitmap } = await pauseAtRest({ distant: false });
+      expect(bitmap.closed).toBe(1);
+    });
+
+    it("keeps the nearer paused image for the return within one picture budget", async () => {
+      const { store, bitmap, uses, requests } = await pauseAtRest({
+        distant: true,
+      });
+      const draw = new ImageTileDraw(store, { pageIndex: 0 });
+      const count = requests.length;
+      await prepare(draw, 1, uses, full);
+      expect(requests.length).toBe(count);
+      expect(draw.getUses(1)[0].tiles[0].imgData.bitmap).toBe(bitmap);
+      draw.close();
+      store.trim(0);
+      expect(bitmap.closed).toBe(1);
     });
 
     it("keeps a whole bitmap for a crop waiting on a cancelled draw", async () => {

@@ -125,6 +125,89 @@ describe("PDFViewer", function () {
     expect(priority(false, 3)).toBe(page.detailView);
   });
 
+  it("finishes the neighboring scan between short return flicks", async () => {
+    if (isNodeJS) {
+      pending("PDFViewer needs a document.");
+    }
+    const ac = new AbortController();
+    const container = document.createElement("div");
+    Object.defineProperty(container, "clientHeight", { value: 797 });
+    const eventBus = new EventBus();
+    const viewer = new PDFViewer({
+      container,
+      viewer: document.createElement("div"),
+      eventBus,
+      l10n: {},
+      abortSignal: ac.signal,
+    });
+    viewer.setDocument({
+      numPages: 3,
+      getPage: () => new Promise(() => {}),
+      getOptionalContentConfig: () => Promise.resolve(),
+    });
+    const pages = (viewer._pages = [1, 2, 3].map(id => ({
+      id,
+      pdfPage: {},
+      renderingId: "page" + id,
+      imageTilePixelLimit: 8e6,
+      renderingState:
+        id === 3 ? RenderingStates.FINISHED : RenderingStates.INITIAL,
+      cancelRendering() {},
+      reset() {
+        clearTimeout(this.timer);
+        this.renderingState = RenderingStates.INITIAL;
+      },
+      draw: jasmine.createSpy().and.callFake(function () {
+        eventBus.dispatch("pagerender", { pageNumber: this.id });
+        this.renderingState = RenderingStates.RUNNING;
+        this.renderTask = { imageTilePixelLimit: 8e6 };
+        return new Promise(resolve => {
+          this.timer = setTimeout(() => {
+            this.renderingState = RenderingStates.FINISHED;
+            this.renderTask = null;
+            resolve();
+          }, 215);
+        });
+      }),
+    })));
+    let visible = pages[2];
+    spyOn(viewer, "update").and.callFake(() => {
+      const first = { id: visible.id, view: visible };
+      viewer.forceRendering({
+        first,
+        last: first,
+        views: [first],
+        ids: new Set([visible.id]),
+      });
+    });
+    spyOn(viewer.renderingQueue, "renderHighestPriority").and.callFake(() =>
+      viewer.update()
+    );
+    jasmine.clock().install();
+    try {
+      viewer.scroll.down = false;
+      viewer._scrollUpdate();
+      await Promise.resolve();
+      jasmine.clock().tick(100);
+      await Promise.resolve();
+      jasmine.clock().tick(1400);
+      await Promise.resolve();
+      expect(pages[1].renderingState).toBe(RenderingStates.FINISHED);
+      expect(pages[0].draw).not.toHaveBeenCalled();
+      visible = pages[1];
+      viewer._scrollUpdate();
+      await Promise.resolve();
+      expect(pages[1].draw).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const page of pages) {
+        page.reset();
+      }
+      viewer.setDocument(null);
+      ac.abort();
+      jasmine.clock().uninstall();
+    }
+  });
+
   it("stops preparing distant pages on pause, reversal or zoom", async () => {
     if (isNodeJS) {
       pending("PDFViewer needs a document.");

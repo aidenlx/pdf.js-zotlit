@@ -2244,7 +2244,7 @@ class PDFViewer {
         performance.now() < this.#lastScroll.fastUntil
       ) {
         tiledPagesAhead = 3;
-      } else if (this.#scrollTimeoutId !== null) {
+      } else if (this.#scrollTimeoutId !== null || this.#lastScroll) {
         tiledPagesAhead = 1;
       }
     }
@@ -2264,13 +2264,21 @@ class PDFViewer {
       return true;
     }
     if (this.#scrollTimeoutId === null) {
+      this.#lastScroll = null;
+      const { first, last, ids } = visiblePages;
+      const pending = [];
       for (const view of this.#buffer) {
-        if (
-          view.renderTask?.imageTilePixelLimit &&
-          !visiblePages.ids.has(view.id)
-        ) {
-          view.reset();
+        if (view.renderTask?.imageTilePixelLimit && !ids.has(view.id)) {
+          pending.push(view);
         }
+      }
+      if (first && pending.length > 1) {
+        const distance = view =>
+          Math.max(first.id - view.id, view.id - last.id);
+        pending.sort((a, b) => distance(b) - distance(a));
+      }
+      for (const view of pending) {
+        view.reset();
       }
     }
     return false;
