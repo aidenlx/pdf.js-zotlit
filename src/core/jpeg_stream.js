@@ -17,6 +17,7 @@ import { FeatureTest, shadow, warn } from "../shared/util.js";
 import { DecodeStream } from "./decode_stream.js";
 import { Dict } from "./primitives.js";
 import { ImageResizer } from "./image_resizer.js";
+import { isWhiteSpace } from "./core_utils.js";
 import { JpegImage } from "./jpg.js";
 
 /**
@@ -115,12 +116,61 @@ class JpegStream extends DecodeStream {
     return this.buffer;
   }
 
+  async *decodePart(options) {
+    const bytes =
+      (this.canAsyncDecodeImageFromBuffer &&
+        (await this.stream.asyncGetBytes())) ||
+      this.bytes;
+    yield* new JpegImage(this.jpegOptions).decodePart(
+      this.#skipUselessBytes(bytes),
+      options
+    );
+  }
+
   get canAsyncDecodeImageFromBuffer() {
     return this.stream.isAsync;
   }
 
-  async getTransferableImage(width, height) {
-    if (!(await JpegStream.canUseImageDecoder)) {
+  /**
+   * Whether `ImageDecoder` decodes at the requested smaller dimensions, and not
+   * at the full size as in WebKit.
+   */
+  static get canReduceInImageDecoder() {
+    return shadow(
+      this,
+      "canReduceInImageDecoder",
+      (async () => {
+        try {
+          const canvas = new OffscreenCanvas(16, 16);
+          canvas.getContext("2d").fillRect(0, 0, 16, 16);
+          const blob = await canvas.convertToBlob({ type: "image/jpeg" });
+          const decoder = new ImageDecoder({
+            data: await blob.arrayBuffer(),
+            type: "image/jpeg",
+            desiredWidth: 8,
+            desiredHeight: 8,
+          });
+          const { image } = await decoder.decode();
+          const isReduced = image.displayWidth === 8;
+          image.close();
+          decoder.close();
+          return isReduced;
+        } catch {
+          return false;
+        }
+      })()
+    );
+  }
+
+  /**
+   * @param {number} width - The width from the image dictionary.
+   * @param {number} height - The height from the image dictionary.
+   * @param {number} [power] - Asks for 1 / 2 ** `power` of the size.
+   * @param {{width: number, height: number, resize: boolean}} [whole] - Target
+   *   for a complete grid.
+   */
+  async getTransferableImage(width, height, power = 0, whole = null) {
+    if (!whole?.resize && !(await JpegStream.canUseImageDecoder)) {
       return null;
     }
     const jpegOptions = this.jpegOptions;
@@ -137,6 +187,15 @@ class JpegStream extends DecodeStream {
         return null;
       }
       let data = this.#skipUselessBytes(bytes);
+      if (whole) {
+        let end = data.length - 1;
+        while (isWhiteSpace(data[end])) {
+          end--;
+        }
+        if (data[end - 1] !== 0xff || data[end] !== 0xd9) {
+          return null;
+        }
+      }
       const useImageDecoder = JpegImage.canUseImageDecoder(
         data,
         jpegOptions.colorTransform
@@ -145,10 +204,12 @@ class JpegStream extends DecodeStream {
         return null;
       }
       const { width: frameWidth, height: frameHeight } = useImageDecoder;
-      const reducePower = ImageResizer.getReducePower(frameWidth, frameHeight);
+      const reducePower = whole
+        ? power
+        : power || ImageResizer.getReducePower(frameWidth, frameHeight);
       if (
         (frameWidth !== width || frameHeight !== height) &&
-        (reducePower || !frameHeight)
+        (whole || reducePower || !frameHeight)
       ) {
         // Only downscale when the SOF and image dictionary dimensions match.
         return null;
@@ -161,6 +222,21 @@ class JpegStream extends DecodeStream {
         // Copy the data first, to avoid modifying the original PDF document.
         data = data.slice();
         data.fill(0x00, useImageDecoder.exifStart, useImageDecoder.exifEnd);
+      }
+      if (whole?.resize) {
+        const bitmap = await createImageBitmap(
+          new Blob([data], { type: "image/jpeg" }),
+          {
+            resizeWidth: whole.width,
+            resizeHeight: whole.height,
+            resizeQuality: "high",
+          }
+        );
+        if (bitmap.width === whole.width && bitmap.height === whole.height) {
+          return bitmap;
+        }
+        bitmap.close();
+        return null;
       }
       const init = {
         data,

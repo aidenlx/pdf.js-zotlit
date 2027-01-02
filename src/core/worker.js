@@ -31,9 +31,12 @@ import { LocalPdfManager, NetworkPdfManager } from "./pdf_manager.js";
 import { MessageHandler, wrapReason } from "../shared/message_handler.js";
 import { AnnotationFactory } from "./annotation.js";
 import { clearGlobalCaches } from "./cleanup_helper.js";
+import { decodeTiles } from "./image_tiles.js";
 import { importPrintedAppearances } from "./editor/print_appearances.js";
 import { incrementalUpdate } from "./writer.js";
+import { LocalColorSpaceCache } from "./image_utils.js";
 import { PDFEditor } from "./editor/pdf_editor.js";
+import { PDFFunctionFactory } from "./function.js";
 import { PDFWorkerStream } from "./worker_stream.js";
 import { stringToPDFString } from "./string_utils.js";
 import { StructTreeRoot } from "./struct_tree.js";
@@ -991,6 +994,39 @@ class WorkerMessageHandler {
               finishWorkerTask(task);
             });
         });
+      }
+    );
+
+    handler.on(
+      "GetImageTiles",
+      function ({ pageIndex, imageKey, tiles }, sink) {
+        const task = new WorkerTask(`GetImageTiles: page ${pageIndex}`);
+        startWorkerTask(task);
+
+        const { xref, catalog } = pdfManager.pdfDocument;
+        const pdfFunctionFactory = new PDFFunctionFactory({ xref });
+        // Not returned, since `sink.ready` waits for the end of this function.
+        decodeTiles({
+          fetchImage: async () => ({
+            xref,
+            image: await xref.fetchAsync(Ref.fromString(imageKey)),
+            pdfFunctionFactory,
+            globalColorSpaceCache: catalog.globalColorSpaceCache,
+            localColorSpaceCache: new LocalColorSpaceCache(),
+          }),
+          tiles,
+          onTile(tile) {
+            sink.enqueue(tile, 1, [tile.bitmap || tile.data.buffer]);
+            return sink.ready;
+          },
+          isCancelled: () => sink.isCancelled || task.terminated,
+          options: pdfManager.evaluatorOptions,
+        })
+          .then(
+            () => sink.close(),
+            reason => sink.error(reason)
+          )
+          .finally(() => finishWorkerTask(task));
       }
     );
 

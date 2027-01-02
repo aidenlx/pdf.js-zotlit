@@ -192,6 +192,7 @@ class PDFPageView extends BasePDFPageView {
     this.#abortSignal = options.abortSignal || null;
 
     this.pdfPage = null;
+    this.imageTilePixelLimit = null;
     this.pageLabel = null;
     this.rotation = 0;
     this.scale = options.scale || DEFAULT_SCALE;
@@ -1234,6 +1235,7 @@ class PDFPageView extends BasePDFPageView {
         this._resetCanvas();
       },
       renderTask => {
+        this.imageTilePixelLimit = renderTask.imageTilePixelLimit;
         // Ensure that the thumbnails won't become partially (or fully) blank,
         // for documents that contain interactive form elements.
         this.#useThumbnailCanvas.regularAnnotations =

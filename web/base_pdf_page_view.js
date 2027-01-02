@@ -13,7 +13,11 @@
  * limitations under the License.
  */
 
-import { FeatureTest, RenderingCancelledException } from "pdfjs-lib";
+import {
+  FeatureTest,
+  MissingImagesException,
+  RenderingCancelledException,
+} from "pdfjs-lib";
 import { RenderableView, RenderingStates } from "./renderable_view.js";
 
 class BasePDFPageView extends RenderableView {
@@ -240,7 +244,11 @@ class BasePDFPageView extends RenderableView {
       if (e instanceof RenderingCancelledException) {
         return;
       }
-      error = e;
+      if (e instanceof MissingImagesException) {
+        console.error(e);
+      } else {
+        error = e;
+      }
 
       this.#showCanvas?.(true);
     } finally {

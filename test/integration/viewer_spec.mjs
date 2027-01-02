@@ -266,6 +266,29 @@ describe("PDF viewer", () => {
         await closePages(pages);
       });
 
+      it("finishes a delayed zoom immediately and only once", async () => {
+        await Promise.all(
+          pages.map(async ([browserName, page]) => {
+            const counts = await page.evaluate(() => {
+              const { eventBus, pdfViewer } = window.PDFViewerApplication;
+              let renders = 0;
+              eventBus.on("pagerendered", ({ pageNumber }) => {
+                if (pageNumber === 1) {
+                  renders++;
+                }
+              });
+              pdfViewer.increaseScale({ drawingDelay: 400 });
+              const before = renders;
+              pdfViewer.finishZoom();
+              const after = renders;
+              pdfViewer.finishZoom();
+              return [before, after, renders];
+            });
+            expect(counts).withContext(`In ${browserName}`).toEqual([0, 1, 1]);
+          })
+        );
+      });
+
       it("respects drawing delay when zooming out", async () => {
         await Promise.all(
           pages.map(async ([browserName, page]) => {
@@ -680,6 +703,166 @@ describe("PDF viewer", () => {
         );
       });
     }
+
+    describe("with a large image that is only sharp on the screen", () => {
+      const forEachPage = setupPages("100%", 1, -1);
+
+      async function openCheckerboard() {
+        const size = 2048,
+          rowBytes = size / 8;
+        const pixels = new Uint8Array(rowBytes * size);
+        for (let i = 0; i < pixels.length; i++) {
+          pixels[i] = Math.floor(i / rowBytes) % 2 ? 0x55 : 0xaa;
+        }
+        const content = "800 0 0 800 0 0 cm /Im Do";
+        const objects = [
+          ["<< /Type /Catalog /Pages 2 0 R >>"],
+          ["<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
+          [
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 800]" +
+              " /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>",
+          ],
+          [`<< /Length ${content.length} >>\nstream\n${content}\nendstream`],
+          [
+            `<< /Type /XObject /Subtype /Image /Width ${size}` +
+              ` /Height ${size} /BitsPerComponent 1 /ColorSpace /DeviceGray` +
+              ` /Length ${pixels.length} >>\nstream\n`,
+            pixels,
+            "\nendstream",
+          ],
+        ];
+        const parts = ["%PDF-1.7\n"];
+        objects.forEach((object, i) => {
+          parts.push(`${i + 1} 0 obj\n`, ...object, "\nendobj\n");
+        });
+        parts.push("trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF");
+
+        const app = window.PDFViewerApplication;
+        await app.open({
+          data: new Uint8Array(await new Blob(parts).arrayBuffer()),
+          imageReduction: {
+            picturePixels: 750_000,
+            pagePixels: 1_900_000,
+            documentPixels: 1_900_000,
+            browserJpegPixels: 1_900_000,
+            minPixels: 1e6,
+          },
+        });
+      }
+
+      function getContrastAtBottom() {
+        const container = document.getElementById("viewerContainer");
+        const canvas = document.querySelector(".page canvas:nth-child(2)");
+        const view = container.getBoundingClientRect(),
+          rect = canvas.getBoundingClientRect();
+        const { data } = canvas
+          .getContext("2d")
+          .getImageData(
+            Math.round(view.left - rect.left) + 100,
+            Math.round(view.top + container.clientHeight - rect.top) - 12,
+            400,
+            8
+          );
+        let min = 255,
+          max = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          min = Math.min(min, data[i]);
+          max = Math.max(max, data[i]);
+        }
+        return max - min;
+      }
+
+      it("must be sharp after a small scroll", async () => {
+        await forEachPage(async (browserName, page) => {
+          await page.evaluate(openCheckerboard);
+          await page.waitForSelector(".page canvas:nth-child(2)");
+
+          const handle = await waitForDetailRendered(page);
+          await page.evaluate(() => {
+            window.PDFViewerApplication.pdfViewer.currentScale = 3;
+            const container = document.getElementById("viewerContainer");
+            container.scrollTop = 1025;
+            container.scrollLeft = 1000;
+          });
+          await awaitPromise(handle);
+          await page.waitForFunction(
+            () =>
+              window.PDFViewerApplication.pdfViewer.getPageView(0).detailView
+                .renderingState === 3 /* RenderingStates.FINISHED */
+          );
+          expect(await page.evaluate(getContrastAtBottom))
+            .withContext(`In ${browserName}, before`)
+            .toBeGreaterThan(200);
+
+          const scrollWithinDetailArea = 45;
+          await page.evaluate(distance => {
+            document.getElementById("viewerContainer").scrollTop += distance;
+          }, scrollWithinDetailArea);
+          await page
+            .waitForFunction(`(${getContrastAtBottom})() > 200`, {
+              timeout: 5000,
+            })
+            .catch(() => {});
+          expect(await page.evaluate(getContrastAtBottom))
+            .withContext(`In ${browserName}, after`)
+            .toBeGreaterThan(200);
+        });
+      });
+    });
+
+    describe("when going to a page that was never loaded", () => {
+      let pages;
+
+      beforeEach(async () => {
+        pages = await loadAndWait(
+          "tracemonkey.pdf",
+          ".page[data-page-number='1'] .textLayer .endOfContent",
+          "300%",
+          null,
+          {
+            maxCanvasPixels: BASE_MAX_CANVAS_PIXELS,
+            disableAutoFetch: true,
+          },
+          { height: 600, width: 800 }
+        );
+      });
+
+      afterEach(async () => {
+        await closePages(pages);
+      });
+
+      it("must render the detail view without scrolling", async () => {
+        await Promise.all(
+          pages.map(async ([browserName, page]) => {
+            await page.evaluate(() => {
+              const { pdfDocument, pdfViewer } = window.PDFViewerApplication;
+              const getPage = pdfDocument.getPage.bind(pdfDocument);
+              const longerThanScrollEndMs = 500;
+              pdfDocument.getPage = async pageNumber => {
+                await new Promise(resolve => {
+                  setTimeout(resolve, longerThanScrollEndMs);
+                });
+                return getPage(pageNumber);
+              };
+              pdfViewer.currentPageNumber = 9;
+            });
+            await page.waitForSelector(
+              ".page[data-page-number='9'] .textLayer .endOfContent"
+            );
+            await page.waitForSelector(
+              ".page[data-page-number='9'] canvas:nth-child(2)",
+              { timeout: 5000 }
+            );
+
+            const canvases = await page.evaluate(extractCanvases, 9);
+            expect(canvases.length).withContext(`In ${browserName}`).toBe(2);
+            expect(canvases[0].size)
+              .withContext(`In ${browserName}`)
+              .toBeLessThan(BASE_MAX_CANVAS_PIXELS);
+          })
+        );
+      });
+    });
 
     for (const pixelRatio of [1, 2]) {
       describe(`with pixel ratio ${pixelRatio}`, () => {

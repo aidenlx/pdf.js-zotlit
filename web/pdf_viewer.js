@@ -73,6 +73,8 @@ import { RenderingStates } from "./renderable_view.js";
 import { SimpleLinkService } from "./pdf_link_service.js";
 
 const DEFAULT_CACHE_SIZE = 10;
+const SCROLL_TIMEOUT = 100;
+const FAST_SCROLL_TIMEOUT = 250;
 
 const PagesCountLimit = {
   FORCE_SCROLL_MODE_PAGE: 10000,
@@ -273,6 +275,8 @@ class PDFViewer {
   #printingAllowed = true;
 
   #scrollTimeoutId = null;
+
+  #lastScroll = null;
 
   #staleLocation = false;
 
@@ -1478,13 +1482,36 @@ class PDFViewer {
       return;
     }
 
+    const previous = this.#lastScroll;
+    this.#lastScroll = null;
+    if (
+      this.#scaleTimeoutId === null &&
+      this.#previousContainerHeight > 0 &&
+      this._scrollMode === ScrollMode.VERTICAL &&
+      this._spreadMode === SpreadMode.NONE
+    ) {
+      const { lastY: top, down } = this.scroll;
+      const now = performance.now();
+      let fastUntil = 0;
+      if (previous?.down === down) {
+        fastUntil = previous.fastUntil;
+        if (
+          now - previous.time < SCROLL_TIMEOUT &&
+          Math.abs(top - previous.top) >= this.#previousContainerHeight / 2
+        ) {
+          fastUntil = now + FAST_SCROLL_TIMEOUT;
+        }
+      }
+      this.#lastScroll = { top, down, time: now, fastUntil };
+    }
+
     if (this.#scrollTimeoutId) {
       clearTimeout(this.#scrollTimeoutId);
     }
     this.#scrollTimeoutId = setTimeout(() => {
       this.#scrollTimeoutId = null;
       this.update();
-    }, 100);
+    }, SCROLL_TIMEOUT);
 
     this.update();
   }
@@ -2012,9 +2039,7 @@ class PDFViewer {
     const newCacheSize = Math.max(DEFAULT_CACHE_SIZE, 2 * numVisiblePages + 1);
     this.#buffer.resize(newCacheSize, visible.ids);
 
-    for (const { view, visibleArea } of visiblePages) {
-      view.updateVisibleArea(visibleArea);
-    }
+    this.#updateVisibleAreas(visible);
     for (const view of this.#buffer) {
       if (!visible.ids.has(view.id)) {
         view.updateVisibleArea(null);
@@ -2164,6 +2189,18 @@ class PDFViewer {
     }
   }
 
+  #updateVisibleAreas({ views }) {
+    for (const { view, visibleArea } of views) {
+      view.updateVisibleArea(visibleArea);
+    }
+  }
+
+  #refreshVisiblePagesAfterDrawing() {
+    const visiblePages = this._getVisiblePages();
+    this.#updateVisibleAreas(visiblePages);
+    return visiblePages;
+  }
+
   #getScrollAhead(visible) {
     if (visible.first?.id === 1) {
       return true;
@@ -2180,7 +2217,8 @@ class PDFViewer {
   }
 
   forceRendering(currentlyVisiblePages) {
-    const visiblePages = currentlyVisiblePages || this._getVisiblePages();
+    const visiblePages =
+      currentlyVisiblePages || this.#refreshVisiblePagesAfterDrawing();
     const scrollAhead = this.#getScrollAhead(visiblePages);
     const preRenderExtra =
       this._spreadMode !== SpreadMode.NONE &&
@@ -2199,12 +2237,24 @@ class PDFViewer {
       (this.#scrollTimeoutId !== null &&
         visiblePages.views.some(page => page.detailView?.renderingCancelled));
 
+    let tiledPagesAhead = 0;
+    if (this.#scaleTimeoutId === null) {
+      if (
+        this.#lastScroll?.down === scrollAhead &&
+        performance.now() < this.#lastScroll.fastUntil
+      ) {
+        tiledPagesAhead = 3;
+      } else if (this.#scrollTimeoutId !== null || this.#lastScroll) {
+        tiledPagesAhead = 1;
+      }
+    }
     const pageView = this.renderingQueue.getHighestPriority(
       visiblePages,
       this._pages,
       scrollAhead,
       preRenderExtra,
-      ignoreDetailViews
+      ignoreDetailViews,
+      tiledPagesAhead
     );
 
     if (pageView) {
@@ -2212,6 +2262,24 @@ class PDFViewer {
         this.renderingQueue.renderView(pageView);
       });
       return true;
+    }
+    if (this.#scrollTimeoutId === null) {
+      this.#lastScroll = null;
+      const { first, last, ids } = visiblePages;
+      const pending = [];
+      for (const view of this.#buffer) {
+        if (view.renderTask?.imageTilePixelLimit && !ids.has(view.id)) {
+          pending.push(view);
+        }
+      }
+      if (first && pending.length > 1) {
+        const distance = view =>
+          Math.max(first.id - view.id, view.id - last.id);
+        pending.sort((a, b) => distance(b) - distance(a));
+      }
+      for (const view of pending) {
+        view.reset();
+      }
     }
     return false;
   }
@@ -2340,6 +2408,7 @@ class PDFViewer {
     this._previousScrollMode = this._scrollMode;
 
     this.clearSelection();
+    this.#lastScroll = null;
     this._scrollMode = mode;
     this.eventBus.dispatch("scrollmodechanged", { source: this, mode });
 
@@ -2406,6 +2475,7 @@ class PDFViewer {
       throw new Error(`Invalid spread mode: ${mode}`);
     }
     this.clearSelection();
+    this.#lastScroll = null;
     this._spreadMode = mode;
     this.eventBus.dispatch("spreadmodechanged", { source: this, mode });
 
@@ -2631,6 +2701,12 @@ class PDFViewer {
     this.#setScale(newScale, { noScroll: false, drawingDelay, origin, pan });
   }
 
+  finishZoom() {
+    if (this.#scaleTimeoutId !== null) {
+      this.refresh();
+    }
+  }
+
   /**
    * Increase the current zoom level one, or more, times.
    * @param {ChangeScaleOptions} [options]
@@ -2674,6 +2750,7 @@ class PDFViewer {
   }
 
   #cleanupTimeouts() {
+    this.#lastScroll = null;
     if (this.#scaleTimeoutId !== null) {
       clearTimeout(this.#scaleTimeoutId);
       this.#scaleTimeoutId = null;

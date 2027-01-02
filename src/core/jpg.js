@@ -119,7 +119,7 @@ function getBlockBufferOffset(component, row, col) {
   return 64 * ((component.blocksPerLine + 1) * row + col);
 }
 
-function decodeScan(
+function* decodeScan(
   data,
   view,
   offset,
@@ -134,6 +134,7 @@ function decodeScan(
 ) {
   const mcusPerLine = frame.mcusPerLine;
   const progressive = frame.progressive;
+  const part = frame.part;
 
   const startOffset = offset;
   let bitsData = 0,
@@ -358,6 +359,10 @@ function decodeScan(
     const mcuCol = mcu % mcusPerLine;
     blockRow = mcuRow * component.v + row;
     const blockCol = mcuCol * component.h + col;
+    if (part) {
+      part.decodeBlock(component, decode, blockRow, blockCol);
+      return;
+    }
     const blockOffset = getBlockBufferOffset(component, blockRow, blockCol);
     decode(component, blockOffset);
   }
@@ -365,6 +370,10 @@ function decodeScan(
   function decodeBlock(component, decode, mcu) {
     blockRow = (mcu / component.blocksPerLine) | 0;
     const blockCol = mcu % component.blocksPerLine;
+    if (part) {
+      part.decodeBlock(component, decode, blockRow, blockCol);
+      return;
+    }
     const blockOffset = getBlockBufferOffset(component, blockRow, blockCol);
     decode(component, blockOffset);
   }
@@ -390,6 +399,39 @@ function decodeScan(
       : mcusPerLine * frame.mcusPerColumn;
 
   let h, v;
+  function decodeMcus(count) {
+    if (componentsLength === 1) {
+      component = components[0];
+      for (n = 0; n < count; n++) {
+        decodeBlock(component, decodeFn, mcu);
+        mcu++;
+      }
+    } else {
+      for (n = 0; n < count; n++) {
+        for (i = 0; i < componentsLength; i++) {
+          component = components[i];
+          h = component.h;
+          v = component.v;
+          for (j = 0; j < v; j++) {
+            for (k = 0; k < h; k++) {
+              decodeMcu(component, decodeFn, mcu, j, k);
+            }
+          }
+        }
+        mcu++;
+      }
+    }
+  }
+
+  let mcusPerStep = Infinity;
+  if (part) {
+    part.startScan(spectralStart, spectralEnd, successivePrev);
+    mcusPerStep =
+      componentsLength === 1
+        ? components[0].blocksPerLine * components[0].v
+        : mcusPerLine;
+  }
+
   while (mcu <= mcuExpected) {
     // reset interval stuff
     const mcuToRead = resetInterval
@@ -406,25 +448,10 @@ function decodeScan(
       }
       eobrun = 0;
 
-      if (componentsLength === 1) {
-        component = components[0];
-        for (n = 0; n < mcuToRead; n++) {
-          decodeBlock(component, decodeFn, mcu);
-          mcu++;
-        }
-      } else {
-        for (n = 0; n < mcuToRead; n++) {
-          for (i = 0; i < componentsLength; i++) {
-            component = components[i];
-            h = component.h;
-            v = component.v;
-            for (j = 0; j < v; j++) {
-              for (k = 0; k < h; k++) {
-                decodeMcu(component, decodeFn, mcu, j, k);
-              }
-            }
-          }
-          mcu++;
+      for (const end = mcu + mcuToRead; mcu < end;) {
+        decodeMcus(Math.min(end - mcu, mcusPerStep - (mcu % mcusPerStep)));
+        if (part && (mcu % mcusPerStep === 0 || mcu === mcuExpected)) {
+          yield;
         }
       }
     }
@@ -700,6 +727,320 @@ function quantizeAndInverse(component, blockBufferOffset, p) {
   }
 }
 
+const reducedCosines = new Map(
+  [2, 4].map(n => {
+    const normalizationChange = Math.sqrt(n / 8);
+    const m = new Float32Array(n * n);
+    for (let x = 0; x < n; x++) {
+      for (let u = 0; u < n; u++) {
+        m[x * n + u] =
+          Math.sqrt((u ? 2 : 1) / n) *
+          Math.cos(((2 * x + 1) * u * Math.PI) / (2 * n)) *
+          normalizationChange;
+      }
+    }
+    return [n, m];
+  })
+);
+const reducedTemp = new Float32Array(16);
+const fullTemp = new Int16Array(64);
+
+function writeReducedBlock(component, row, col) {
+  const {
+    plane,
+    planeWidth,
+    size,
+    blockData,
+    quantizationTable: qt,
+  } = component;
+  let out = row * size * planeWidth + col * size;
+  if (size === 8) {
+    quantizeAndInverse(component, 0, fullTemp);
+    for (let y = 0; y < 8; y++, out += planeWidth) {
+      for (let x = 0; x < 8; x++) {
+        plane[out + x] = blockData[y * 8 + x];
+      }
+    }
+    return;
+  }
+  if (!qt) {
+    throw new JpegError("missing required Quantization Table.");
+  }
+  const dc = (blockData[0] * qt[0]) / 8 + 128;
+  if (size === 1) {
+    plane[out] = dc;
+    return;
+  }
+  let ac = 0;
+  for (let v = 0; v < size; v++) {
+    for (let u = v ? 0 : 1; u < size; u++) {
+      ac |= blockData[v * 8 + u];
+    }
+  }
+  if (ac === 0) {
+    for (let y = 0; y < size; y++, out += planeWidth) {
+      for (let x = 0; x < size; x++) {
+        plane[out + x] = dc;
+      }
+    }
+    return;
+  }
+  const m = reducedCosines.get(size);
+  for (let v = 0; v < size; v++) {
+    for (let x = 0; x < size; x++) {
+      let sum = 0;
+      for (let u = 0, at = v * 8; u < size; u++, at++) {
+        sum += m[x * size + u] * blockData[at] * qt[at];
+      }
+      reducedTemp[v * size + x] = sum;
+    }
+  }
+  for (let y = 0; y < size; y++, out += planeWidth) {
+    for (let x = 0; x < size; x++) {
+      let sum = 128;
+      for (let v = 0; v < size; v++) {
+        sum += m[y * size + v] * reducedTemp[v * size + x];
+      }
+      plane[out + x] = sum;
+    }
+  }
+}
+
+function getReducedBlockSize({ h, v }, blockSize, { maxH, maxV }) {
+  let size = blockSize;
+  while (
+    size < 8 &&
+    (h * size * 2 <= maxH * blockSize || v * size * 2 <= maxV * blockSize)
+  ) {
+    size *= 2;
+  }
+  return size;
+}
+
+class JpegPart {
+  #spectralStart = 0;
+
+  #spectralEnd = 63;
+
+  #refines = false;
+
+  mcuRowsCompleteInScan = null;
+
+  #neededParts;
+
+  constructor(frame, blockSize, rect) {
+    const { x0, y0, x1, y1 } = rect;
+    this.#neededParts = rect.parts || [rect];
+    const mcuWidth = frame.maxH * blockSize,
+      mcuHeight = frame.maxV * blockSize;
+    this.x0 = x0;
+    this.y0 = y0;
+    this.x1 = x1;
+    this.y1 = y1;
+    this.mcuHeight = mcuHeight;
+    this.firstMcuRow = Math.floor(y0 / mcuHeight);
+    this.endMcuRow = Math.ceil(y1 / mcuHeight);
+    const firstMcuCol = Math.floor(x0 / mcuWidth);
+    const mcuCols = Math.ceil(x1 / mcuWidth) - firstMcuCol;
+    this.planeX = firstMcuCol * mcuWidth;
+    this.progressive = frame.progressive;
+    this.components = frame.components;
+
+    for (const component of frame.components) {
+      const { h, v } = component;
+      const size = getReducedBlockSize(component, blockSize, frame);
+      component.size = size;
+      component.scaleX = (h * size) / mcuWidth;
+      component.scaleY = (v * size) / mcuHeight;
+      component.firstCol = firstMcuCol * h;
+      component.cols = mcuCols * h;
+      component.firstRow = this.firstMcuRow * v;
+      component.rows = (this.endMcuRow - this.firstMcuRow) * v;
+      component.planeWidth = component.cols * size;
+      component.plane = new Uint8ClampedArray(component.planeWidth * v * size);
+      component.blockData = new Int16Array(64);
+    }
+    this.clearPlanes();
+  }
+
+  chooseOrder(scanComponents) {
+    this.mcuRowsCompleteInScan =
+      !this.progressive &&
+      scanComponents.length === this.components.length &&
+      this.components.every(component => component.quantizationTable);
+    if (this.mcuRowsCompleteInScan) {
+      return;
+    }
+    for (const component of this.components) {
+      const { size } = component;
+      const { slots, count } = this.#getKeptSlots(component);
+      component.keptSlots = slots;
+      component.kept = new Int16Array(count * size * size);
+      if (this.progressive) {
+        // A refinement scan can only be read when it is known which
+        // coefficients of each block are not zero.
+        component.nonZero = new Uint32Array(
+          2 * component.blocksPerColumnForMcu * component.blocksPerLineForMcu
+        );
+      }
+    }
+  }
+
+  /** @returns {object} The place of each block in `kept`, or -1. */
+  #getKeptSlots({ rows, cols, scaleX, scaleY, size }) {
+    const slots = new Int32Array(rows * cols).fill(-1);
+    const blockWidth = size / scaleX,
+      blockHeight = size / scaleY;
+    const top = this.firstMcuRow * this.mcuHeight;
+    let count = 0;
+    for (const { x0, y0, x1, y1 } of this.#neededParts) {
+      const endRow = Math.min(Math.ceil((y1 - top) / blockHeight), rows),
+        endCol = Math.min(Math.ceil((x1 - this.planeX) / blockWidth), cols);
+      const firstCol = Math.floor((x0 - this.planeX) / blockWidth);
+      let row = Math.floor((y0 - top) / blockHeight);
+      for (; row < endRow; row++) {
+        for (let i = row * cols + firstCol; i < row * cols + endCol; i++) {
+          if (slots[i] < 0) {
+            slots[i] = count++;
+          }
+        }
+      }
+    }
+    return { slots, count };
+  }
+
+  startScan(spectralStart, spectralEnd, successivePrev) {
+    this.#spectralStart = spectralStart;
+    this.#spectralEnd = spectralEnd;
+    this.#refines = successivePrev !== 0;
+  }
+
+  decodeBlock(component, decode, blockRow, blockCol) {
+    const row = blockRow - component.firstRow,
+      col = blockCol - component.firstCol;
+    const inside =
+      row >= 0 && row < component.rows && col >= 0 && col < component.cols;
+
+    if (this.progressive) {
+      this.#decodeProgressive(component, decode, blockRow, blockCol, inside);
+      return;
+    }
+    if (!inside) {
+      decode(component, 0);
+      return;
+    }
+    component.blockData.fill(0);
+    decode(component, 0);
+    if (this.mcuRowsCompleteInScan) {
+      writeReducedBlock(component, row % component.v, col);
+    } else {
+      this.#saveKept(component, row, col);
+    }
+  }
+
+  #decodeProgressive(component, decode, blockRow, blockCol, inside) {
+    const row = blockRow - component.firstRow,
+      col = blockCol - component.firstCol;
+    const at = 2 * (blockRow * component.blocksPerLineForMcu + blockCol);
+
+    component.blockData.fill(0);
+    if (this.#refines) {
+      this.#loadNonZero(component, at);
+    }
+    if (inside) {
+      this.#loadKept(component, row, col);
+    }
+    decode(component, 0);
+    this.#saveNonZero(component, at);
+    if (inside) {
+      this.#saveKept(component, row, col);
+    }
+  }
+
+  #loadNonZero({ nonZero, blockData }, at) {
+    for (let k = this.#spectralStart; k <= this.#spectralEnd; k++) {
+      const z = dctZigZag[k];
+      blockData[z] = (nonZero[at + (z >> 5)] >>> (z & 31)) & 1;
+    }
+  }
+
+  #saveNonZero({ nonZero, blockData }, at) {
+    for (let k = this.#spectralStart; k <= this.#spectralEnd; k++) {
+      const z = dctZigZag[k];
+      if (blockData[z] !== 0) {
+        nonZero[at + (z >> 5)] |= 1 << (z & 31);
+      }
+    }
+  }
+
+  #loadKept({ kept, keptSlots, blockData, cols, size }, row, col) {
+    const slot = keptSlots[row * cols + col];
+    if (slot < 0) {
+      return;
+    }
+    let i = slot * size * size;
+    for (let v = 0; v < size; v++) {
+      for (let u = 0; u < size; u++) {
+        blockData[v * 8 + u] = kept[i++];
+      }
+    }
+  }
+
+  #saveKept({ kept, keptSlots, blockData, cols, size }, row, col) {
+    const slot = keptSlots[row * cols + col];
+    if (slot < 0) {
+      return;
+    }
+    let i = slot * size * size;
+    for (let v = 0; v < size; v++) {
+      for (let u = 0; u < size; u++) {
+        kept[i++] = blockData[v * 8 + u];
+      }
+    }
+  }
+
+  buildMcuRow(mcuRow) {
+    for (const component of this.components) {
+      const { cols, v } = component;
+      const firstRow = (mcuRow - this.firstMcuRow) * v;
+      for (let row = 0; row < v; row++) {
+        for (let col = 0; col < cols; col++) {
+          component.blockData.fill(0);
+          this.#loadKept(component, firstRow + row, col);
+          writeReducedBlock(component, row, col);
+        }
+      }
+    }
+  }
+
+  clearPlanes() {
+    for (const { plane } of this.components) {
+      plane.fill(128);
+    }
+  }
+}
+
+function readPlane(component, data, at, stride, x0, y0, width, rows) {
+  const { plane, planeWidth, scaleX, scaleY } = component;
+  const isFinerThanOutput = scaleX === 2 || scaleY === 2;
+  for (let y = 0; y < rows; y++) {
+    const row = (((y0 + y) * scaleY) | 0) * planeWidth;
+    if (isFinerThanOutput) {
+      const dx = scaleX === 2 ? 1 : 0,
+        dy = scaleY === 2 ? planeWidth : 0;
+      for (let x = 0; x < width; x++, at += stride) {
+        const i = row + (((x0 + x) * scaleX) | 0);
+        data[at] =
+          (plane[i] + plane[i + dx] + plane[i + dy] + plane[i + dx + dy]) / 4;
+      }
+    } else {
+      for (let x = 0; x < width; x++, at += stride) {
+        data[at] = plane[row + (((x0 + x) * scaleX) | 0)];
+      }
+    }
+  }
+}
+
 function buildComponentData(frame, component) {
   const blocksPerLine = component.blocksPerLine;
   const blocksPerColumn = component.blocksPerColumn;
@@ -743,7 +1084,7 @@ function findNextFileMarker(data, view, currentPos, startPos = currentPos) {
   };
 }
 
-function prepareComponents(frame) {
+function prepareComponents(frame, partOf) {
   const mcusPerLine = Math.ceil(frame.samplesPerLine / 8 / frame.maxH);
   const mcusPerColumn = Math.ceil(frame.scanLines / 8 / frame.maxV);
   for (const component of frame.components) {
@@ -756,14 +1097,20 @@ function prepareComponents(frame) {
     const blocksPerLineForMcu = mcusPerLine * component.h;
     const blocksPerColumnForMcu = mcusPerColumn * component.v;
 
-    const blocksBufferSize =
-      64 * blocksPerColumnForMcu * (blocksPerLineForMcu + 1);
-    component.blockData = new Int16Array(blocksBufferSize);
+    if (partOf) {
+      component.blocksPerLineForMcu = blocksPerLineForMcu;
+      component.blocksPerColumnForMcu = blocksPerColumnForMcu;
+    } else {
+      const blocksBufferSize =
+        64 * blocksPerColumnForMcu * (blocksPerLineForMcu + 1);
+      component.blockData = new Int16Array(blocksBufferSize);
+    }
     component.blocksPerLine = blocksPerLine;
     component.blocksPerColumn = blocksPerColumn;
   }
   frame.mcusPerLine = mcusPerLine;
   frame.mcusPerColumn = mcusPerColumn;
+  frame.part = partOf?.(frame) ?? null;
 }
 
 function readDataBlock(data, view, offset) {
@@ -887,7 +1234,11 @@ class JpegImage {
     return info;
   }
 
-  parse(data, { dnlScanLines = null } = {}) {
+  parse(data) {
+    this.#parse(data).next();
+  }
+
+  *#parse(data, { dnlScanLines = null, partOf = null } = {}) {
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     const maxOffset = data.length - 1;
     let offset = 0;
@@ -1045,7 +1396,7 @@ class JpegImage {
           }
           frame.maxH = maxH;
           frame.maxV = maxV;
-          prepareComponents(frame);
+          prepareComponents(frame, partOf);
           break;
 
         case 0xffc4: // DHT (Define Huffman Tables)
@@ -1098,11 +1449,19 @@ class JpegImage {
             component.huffmanTableAC = huffmanTablesAC[tableSpec & 15];
             components.push(component);
           }
+          if (frame.part?.mcuRowsCompleteInScan === null) {
+            this.adobe = adobe;
+            for (const component of frame.components) {
+              component.quantizationTable =
+                quantizationTables[component.quantizationId];
+            }
+            frame.part.chooseOrder(components);
+          }
           const spectralStart = data[offset++],
             spectralEnd = data[offset++],
             successiveApproximation = data[offset++];
           try {
-            const processed = decodeScan(
+            const processed = yield* decodeScan(
               data,
               view,
               offset,
@@ -1117,9 +1476,9 @@ class JpegImage {
             );
             offset += processed;
           } catch (ex) {
-            if (ex instanceof DNLMarkerError) {
+            if (ex instanceof DNLMarkerError && !frame.part) {
               warn(`${ex.message} -- attempting to re-parse the JPEG image.`);
-              return this.parse(data, { dnlScanLines: ex.scanLines });
+              return yield* this.#parse(data, { dnlScanLines: ex.scanLines });
             } else if (ex instanceof EOIMarkerError) {
               warn(`${ex.message} -- ignoring the rest of the image data.`);
               break markerLoop;
@@ -1185,7 +1544,7 @@ class JpegImage {
     this.height = frame.scanLines;
     this.jfif = jfif;
     this.adobe = adobe;
-    this.components = [];
+    this.components = frame.part ? frame.components : [];
     for (const component of frame.components) {
       // Prevent errors when DQT markers are placed after SOF{n} markers,
       // by assigning the `quantizationTable` entry after the entire image
@@ -1193,6 +1552,9 @@ class JpegImage {
       const quantizationTable = quantizationTables[component.quantizationId];
       if (quantizationTable) {
         component.quantizationTable = quantizationTable;
+      }
+      if (frame.part) {
+        continue;
       }
 
       this.components.push({
@@ -1206,6 +1568,80 @@ class JpegImage {
     }
     this.numComponents = this.components.length;
     return undefined;
+  }
+
+  /**
+   * Decodes a part of the picture at `blockSize` / 8 of its size, for a
+   * `blockSize` of 1, 2, 4 or 8. Yields the rows of the part, one row of MCUs
+   * at a time, and null after each other step, so that the caller can stop.
+   * @param {Uint8Array} data
+   * @param {object} options
+   * @param {number} options.blockSize
+   * @param {(size: object) => object} options.getPart - Gives the rectangle to
+   *   decode, as `{ x0, y0, x1, y1 }`, for the `{ width, height,
+   *   numComponents }` of the reduced picture. With `parts`, a list of such
+   *   rectangles, the other pixels can be wrong.
+   * @param {number | null} [options.scanLines] - Replaces the height of the
+   *   header, after a `DNLMarkerError`.
+   */
+  *decodePart(data, { blockSize, getPart, scanLines = null }) {
+    let part = null;
+    const partOf = frame => {
+      this.components = frame.components;
+      this.numComponents = frame.components.length;
+      const rect = getPart({
+        width: Math.ceil((frame.samplesPerLine * blockSize) / 8),
+        height: Math.ceil((frame.scanLines * blockSize) / 8),
+        numComponents: this.numComponents,
+      });
+      return (part = new JpegPart(frame, blockSize, rect));
+    };
+
+    const steps = this.#parse(data, { partOf, dnlScanLines: scanLines });
+    let mcuRow = 0;
+    while (!steps.next().done) {
+      if (!part.mcuRowsCompleteInScan || mcuRow++ < part.firstMcuRow) {
+        yield null;
+        continue;
+      }
+      yield this.#readMcuRow(part, mcuRow - 1);
+      if (mcuRow === part.endMcuRow) {
+        return;
+      }
+      part.clearPlanes();
+    }
+
+    for (
+      mcuRow = Math.max(mcuRow, part.firstMcuRow);
+      mcuRow < part.endMcuRow;
+      mcuRow++
+    ) {
+      if (!part.mcuRowsCompleteInScan) {
+        part.buildMcuRow(mcuRow);
+      }
+      yield this.#readMcuRow(part, mcuRow);
+      part.clearPlanes();
+    }
+  }
+
+  #readMcuRow({ x0, y0, x1, y1, planeX, mcuHeight, components }, mcuRow) {
+    const top = mcuRow * mcuHeight;
+    const y = Math.max(y0, top);
+    const rows = Math.min(y1, top + mcuHeight) - y;
+    const width = x1 - x0,
+      n = components.length;
+    const data = new Uint8ClampedArray(width * rows * n);
+    for (let c = 0; c < n; c++) {
+      readPlane(components[c], data, c, n, x0 - planeX, y - top, width, rows);
+    }
+    if (this._isColorConversionNeeded) {
+      if (n === 3) {
+        this._convertYccToRgb(data);
+      } else if (n === 4) {
+        this._convertYcckToCmyk(data);
+      }
+    }
+    return { y, rows, data };
   }
 
   #getLinearizedBlockData(width, height) {
@@ -1429,4 +1865,4 @@ class JpegImage {
   }
 }
 
-export { JpegError, JpegImage };
+export { DNLMarkerError, JpegError, JpegImage };
