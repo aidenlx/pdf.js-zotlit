@@ -17,9 +17,12 @@ import { createIdFactory, XRefMock } from "./test_utils.js";
 import { Dict, Name } from "../../src/core/primitives.js";
 import { FormatError, OPS } from "../../src/shared/util.js";
 import { Stream, StringStream } from "../../src/core/stream.js";
+import { CharCodeMap } from "../../src/core/char_code_map.js";
 import { GlobalColorSpaceCache } from "../../src/core/image_utils.js";
 import { OperatorList } from "../../src/core/operator_list.js";
 import { PartialEvaluator } from "../../src/core/evaluator.js";
+import { ToUnicodeMap } from "../../src/core/to_unicode_map.js";
+import { WinAnsiEncoding } from "../../src/core/encodings.js";
 import { WorkerTask } from "../../src/core/worker.js";
 
 describe("evaluator", function () {
@@ -101,6 +104,44 @@ describe("evaluator", function () {
     expect([1, 3, 20, 0].map(code => symbols.get(code)).join("")).toEqual(
       "≥∗≤−"
     );
+  });
+
+  it("reads math signs even when ToUnicode repeats their Latin names", async function () {
+    const map = new CharCodeMap();
+    map.set(133, "ð");
+    map.set(134, "Þ");
+    map.set(136, "¼");
+    map.set(254, "±");
+    const symbols = await partialEvaluator.buildToUnicode({
+      name: "BBJGKN+AdvP4C4E74",
+      hasEncoding: true,
+      defaultEncoding: WinAnsiEncoding,
+      differences: new Map([
+        [133, "eth"],
+        [134, "Thorn"],
+        [136, "onequarter"],
+        [254, "thorn"],
+      ]),
+      toUnicode: new ToUnicodeMap(map),
+    });
+
+    expect(
+      [133, 134, 136, 254].map(code => symbols.get(code)).join("")
+    ).toEqual("()=±");
+  });
+
+  it("reads Greek letters only in the Greek WinAnsi subset", async function () {
+    for (const [name, expected] of [
+      ["BAOGFJ+AdvTTcd7bcd39", "θπ"],
+      ["BAOGFG+AdvTT5a3b6cb0.I", "qp"],
+    ]) {
+      const letters = await partialEvaluator.buildToUnicode({
+        name,
+        defaultEncoding: WinAnsiEncoding,
+        differences: new Map(),
+      });
+      expect(letters.get(113) + letters.get(112)).toEqual(expected);
+    }
   });
 
   describe("splitCombinedOperations", function () {
