@@ -2263,6 +2263,16 @@ class PDFViewer {
       });
       return true;
     }
+    if (this.#scrollTimeoutId === null) {
+      for (const view of this.#buffer) {
+        if (
+          view.renderTask?.imageTilePixelLimit &&
+          !visiblePages.ids.has(view.id)
+        ) {
+          view.reset();
+        }
+      }
+    }
     return false;
   }
 

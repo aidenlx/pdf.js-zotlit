@@ -31,7 +31,12 @@ import {
   MissingImagesException,
   RenderingCancelledException,
 } from "../../src/display/display_utils.js";
+import { EventBus } from "../../web/event_utils.js";
 import { getDocument } from "../../src/display/api.js";
+import { PageViewport } from "../../src/display/page_viewport.js";
+import { PDFPageView } from "../../web/pdf_page_view.js";
+import { PDFViewer } from "../../web/pdf_viewer.js";
+import { RenderingStates } from "../../web/renderable_view.js";
 import { WorkerTask } from "../../src/core/worker.js";
 
 const LIMITS = {
@@ -658,6 +663,104 @@ describe("display image_tiles", function () {
       add("third");
       store.trim();
       expect(closed).toEqual(["second"]);
+    });
+
+    it("releases an image delivered to a paused offscreen page at rest", async () => {
+      if (isNodeJS) {
+        pending("PDFViewer needs a document.");
+      }
+      const size = 512;
+      const { store, bitmap } = createWholeStore({ picturePixels: 300e3 });
+      const draw = new ImageTileDraw(store, { pageIndex: 0 });
+      const ac = new AbortController();
+      const eventBus = new EventBus();
+      const viewer = new PDFViewer({
+        container: document.createElement("div"),
+        viewer: document.createElement("div"),
+        eventBus,
+        l10n: {},
+        abortSignal: ac.signal,
+      });
+      const page = new PDFPageView({
+        id: 1,
+        renderingQueue: viewer.renderingQueue,
+        eventBus,
+        l10n: {},
+        defaultViewport: new PageViewport({
+          viewBox: [0, 0, 512, 512],
+          scale: 1,
+          rotation: 0,
+          userUnit: 1,
+        }),
+      });
+      const { promise, reject } = Promise.withResolvers();
+      const task = {
+        promise,
+        get imageTilePixelLimit() {
+          return draw.imageTilePixelLimit;
+        },
+        cancel() {
+          draw.close();
+          reject(new RenderingCancelledException("Cancelled"));
+        },
+      };
+      page.pdfPage = { render: () => task };
+      const painting = page._drawCanvas({});
+      try {
+        const uses = pageAt(size);
+        uses[0].image = { imageKey: "7R", width: size, height: size };
+        await prepare(draw, 1, uses, full);
+        expect(draw.getUses(1)[0].tiles[0].step).toBe(0);
+        expect(draw.getUses(1)[0].tiles[0].imgData.bitmap).toBe(bitmap);
+        task.onContinue(() => fail("The page no longer has priority"));
+        expect(page.renderingState).toBe(RenderingStates.PAUSED);
+        store.add("next", "next", {
+          whole: true,
+          power: 0,
+          step: 0,
+          width: size,
+          height: size,
+        });
+        store.pin("next", "next");
+        store.trim();
+        expect(bitmap.closed).toBe(0);
+
+        viewer.setDocument({
+          numPages: 2,
+          getPage: () => Promise.resolve(),
+          getOptionalContentConfig: () => Promise.resolve(),
+        });
+        const current = {
+          id: 2,
+          renderingState: RenderingStates.FINISHED,
+          imageTilePixelLimit: 300e3,
+          cancelRendering() {},
+        };
+        viewer._pages = [page, current];
+        page.dispatchPageRender();
+        const first = { id: 2, view: current };
+        const visible = {
+          first,
+          last: first,
+          views: [first],
+          ids: new Set([2]),
+        };
+        spyOn(viewer, "update").and.callFake(() =>
+          viewer.forceRendering(visible)
+        );
+        jasmine.clock().install();
+        viewer._scrollUpdate();
+        expect(bitmap.closed).toBe(0);
+        jasmine.clock().tick(250);
+        expect(bitmap.closed).toBe(1);
+        expect(page.renderingState).toBe(RenderingStates.INITIAL);
+      } finally {
+        jasmine.clock().uninstall();
+        page.reset();
+        viewer.setDocument(null);
+        ac.abort();
+        await painting;
+      }
     });
 
     it("keeps a whole bitmap for a crop waiting on a cancelled draw", async () => {
