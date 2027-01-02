@@ -4572,10 +4572,62 @@ const getAdvP4C4E74GlyphsUnicode = getLookupTableFactory(function (t) {
   t.C28 = 0x226a;
   t.C29 = 0x226b;
   t.C138 = 0x005d;
+  t.Thorn = 0x0029;
+  t.asciicircum = 0x2227;
+  t.eth = 0x0028;
+  t.exclam = 0x2192;
+  t.f = 0x007b;
+  t.ffi = 0x2245;
+  t.g = 0x007d;
+  t.greater = 0x22a4;
+  t.h = 0x27e8;
+  t.i = 0x27e9;
+  t.j = 0x007c;
+  t.k = 0x2016;
+  t.one = 0x221e;
+  t.onehalf = 0x005b;
+  t.onequarter = 0x003d;
+  t.p = 0x221a;
+  t.quotedbl = 0x2191;
+  t.six = 0x2260;
+  t.slash = 0x221d;
+  t.space = 0x2190;
+  t.thorn = 0x002b;
+  t.two = 0x2208;
+  t.underscore = 0x2228;
+  t.y = 0x2020;
+  t.zero = 0x2032;
 });
 
-export {
-  getAdvP4C4E74GlyphsUnicode,
-  getDingbatsGlyphsUnicode,
-  getGlyphsUnicode,
-};
+const getAdvTTcd7bcd39GlyphsUnicode = getLookupTableFactory(function (t) {
+  t.D = 0x0394;
+  t.F = 0x03a6;
+  t.L = 0x039b;
+  t.a = 0x03b1;
+  t.b = 0x03b2;
+  t.d = 0x03b4;
+  t.e = 0x03b5;
+  t.f = 0x03d5;
+  t.g = 0x03b3;
+  t.h = 0x03b7;
+  t.k = 0x03ba;
+  t.m = 0x03bc;
+  t.p = 0x03c0;
+  t.q = 0x03b8;
+  t.s = 0x03c3;
+  t.t = 0x03c4;
+  t.x = 0x03be;
+  t.z = 0x03b6;
+});
+
+function getMathGlyphsUnicode(name) {
+  switch (name?.replace(/^[A-Z]{6}\+/, "")) {
+    case "AdvP4C4E74":
+      return getAdvP4C4E74GlyphsUnicode();
+    case "AdvTTcd7bcd39":
+      return getAdvTTcd7bcd39GlyphsUnicode();
+  }
+  return null;
+}
+
+export { getDingbatsGlyphsUnicode, getGlyphsUnicode, getMathGlyphsUnicode };
