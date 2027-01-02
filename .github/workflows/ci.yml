@@ -74,7 +74,16 @@ jobs:
           key: cached-pdf-files-${{ hashFiles('test/pdfs/*.pdf') }}
           enableCrossOsArchive: true
 
+      - name: Upload CLI coverage to GitHub Actions
+        if: github.repository != 'mozilla/pdf.js'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unittestcli-node-${{ matrix.node-version }}
+          path: build/coverage/unitcli/lcov.info
+          if-no-files-found: error
+
       - name: Upload results to Codecov
+        if: github.repository == 'mozilla/pdf.js'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
