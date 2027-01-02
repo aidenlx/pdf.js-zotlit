@@ -49,7 +49,6 @@ import {
   lookupMatrix,
   lookupNormalRect,
 } from "./core_utils.js";
-import { getAdvP4C4E74GlyphsUnicode, getGlyphsUnicode } from "./glyphlist.js";
 import {
   getEncoding,
   MacRomanEncoding,
@@ -66,6 +65,7 @@ import {
   getSymbolsFonts,
   isKnownFontName,
 } from "./standard_fonts.js";
+import { getGlyphsUnicode, getMathGlyphsUnicode } from "./glyphlist.js";
 import { getTilingPatternIR, Pattern } from "./pattern.js";
 import { getXfaFontDict, getXfaFontName } from "./xfa_fonts.js";
 import { IdentityToUnicodeMap, ToUnicodeMap } from "./to_unicode_map.js";
@@ -3118,6 +3118,8 @@ class PartialEvaluator {
       );
     }
 
+    let negationStroke = null;
+
     function buildTextContentItem({ chars, extraSpacing }) {
       if (
         !splitAsPdfjs53 &&
@@ -3201,6 +3203,20 @@ class PartialEvaluator {
         }
 
         let glyphUnicode = glyph.unicode;
+        if (glyphUnicode === "\u0338" && getMathGlyphsUnicode(font.name)) {
+          negationStroke = getCurrentTextTransform();
+          continue;
+        }
+        if (negationStroke) {
+          const [a, b, , , x, y] = getCurrentTextTransform();
+          if (
+            Math.hypot(x - negationStroke[4], y - negationStroke[5]) <=
+            Math.hypot(a, b) * NOT_A_SPACE_FACTOR
+          ) {
+            glyphUnicode = (glyphUnicode + "\u0338").normalize("NFC");
+          }
+          negationStroke = null;
+        }
         if (font.unmappedCircles?.has(chars.charCodeAt(i))) {
           glyphUnicode = isDegreeAfterNumber() ? "°" : "";
         }
@@ -4328,9 +4344,11 @@ class PartialEvaluator {
       encoding[charCode] = glyphName;
     }
     const glyphsUnicodeMap = getGlyphsUnicode();
-    const mathSymbols = /^(?:[A-Z]{6}\+)?AdvP4C4E74$/.test(properties.name)
-      ? getAdvP4C4E74GlyphsUnicode()
-      : null;
+    const mathSymbols = getMathGlyphsUnicode(properties.name);
+    const corrections =
+      mathSymbols && properties.toUnicode instanceof ToUnicodeMap
+        ? new CharCodeMap()
+        : null;
     for (const charcode in encoding) {
       // a) Map the character code to a character name.
       let glyphName = encoding[charcode];
@@ -4339,8 +4357,21 @@ class PartialEvaluator {
       }
       // b) Look up the character name in the Adobe Glyph List (see the
       //    Bibliography) to obtain the corresponding Unicode value.
-      let unicode = glyphsUnicodeMap[glyphName] ?? mathSymbols?.[glyphName];
+      let unicode = glyphsUnicodeMap[glyphName];
+      const symbol = mathSymbols?.[glyphName];
       if (
+        symbol !== undefined &&
+        (glyphName !== "space" || properties.differences.has(+charcode))
+      ) {
+        if (
+          corrections &&
+          unicode !== undefined &&
+          properties.toUnicode.get(+charcode) === String.fromCharCode(unicode)
+        ) {
+          corrections.set(+charcode, String.fromCharCode(symbol));
+        }
+        unicode = symbol;
+      } else if (
         mathSymbols &&
         glyphName === "C14" &&
         !properties.toUnicode?.has(+charcode)
@@ -4423,6 +4454,9 @@ class PartialEvaluator {
         }
         toUnicode.set(+charcode, String.fromCodePoint(code));
       }
+    }
+    if (corrections) {
+      properties.toUnicode.amend(corrections);
     }
     return toUnicode;
   }
