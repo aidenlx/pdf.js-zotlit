@@ -4554,4 +4554,28 @@ const getDingbatsGlyphsUnicode = getLookupTableFactory(function (t) {
   t[".notdef"] = 0x0000;
 });
 
-export { getDingbatsGlyphsUnicode, getGlyphsUnicode };
+const getAdvP4C4E74GlyphsUnicode = getLookupTableFactory(function (t) {
+  t.C0 = 0x2212;
+  t.C1 = 0x22c5;
+  t.C2 = 0x00d7;
+  t.C3 = 0x2217;
+  t.C6 = 0x00b1;
+  t.C10 = 0x2297;
+  t.C12 = 0x2299;
+  t.C14 = 0x2218;
+  t.C15 = 0x2022;
+  t.C17 = 0x2261;
+  t.C20 = 0x2264;
+  t.C21 = 0x2265;
+  t.C24 = 0x223c;
+  t.C25 = 0x2248;
+  t.C28 = 0x226a;
+  t.C29 = 0x226b;
+  t.C138 = 0x005d;
+});
+
+export {
+  getAdvP4C4E74GlyphsUnicode,
+  getDingbatsGlyphsUnicode,
+  getGlyphsUnicode,
+};

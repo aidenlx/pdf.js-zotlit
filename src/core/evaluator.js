@@ -49,6 +49,7 @@ import {
   lookupMatrix,
   lookupNormalRect,
 } from "./core_utils.js";
+import { getAdvP4C4E74GlyphsUnicode, getGlyphsUnicode } from "./glyphlist.js";
 import {
   getEncoding,
   MacRomanEncoding,
@@ -85,7 +86,6 @@ import { ColorSpace } from "./colorspace.js";
 import { ColorSpaceUtils } from "./colorspace_utils.js";
 import { compilePatternInfo } from "./obj_bin_transform_core.js";
 import { getFontSubstitution } from "./font_substitutions.js";
-import { getGlyphsUnicode } from "./glyphlist.js";
 import { getMetrics } from "./metrics.js";
 import { getUnicodeForGlyph } from "./unicode.js";
 import { MurmurHash3_64 } from "../shared/murmurhash3.js";
@@ -4306,6 +4306,9 @@ class PartialEvaluator {
       encoding[charCode] = glyphName;
     }
     const glyphsUnicodeMap = getGlyphsUnicode();
+    const mathSymbols = /^(?:[A-Z]{6}\+)?AdvP4C4E74$/.test(properties.name)
+      ? getAdvP4C4E74GlyphsUnicode()
+      : null;
     for (const charcode in encoding) {
       // a) Map the character code to a character name.
       let glyphName = encoding[charcode];
@@ -4314,7 +4317,7 @@ class PartialEvaluator {
       }
       // b) Look up the character name in the Adobe Glyph List (see the
       //    Bibliography) to obtain the corresponding Unicode value.
-      let unicode = glyphsUnicodeMap[glyphName];
+      let unicode = glyphsUnicodeMap[glyphName] ?? mathSymbols?.[glyphName];
       if (unicode !== undefined) {
         toUnicode.set(+charcode, String.fromCharCode(unicode));
         continue;
